@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""SkyDisc Builder for Batocera (command line).
+
+Jobs:
+  loader-folder  a folder of games (<key>/<rom files>) -> a loader disc folder
+  loader-iso     the same -> an ISO, with the loader disc layout inside
+  iso            any folder -> an ISO (ISO 9660 + Joliet, built in Python)
+  chd            an ISO, CUE or GDI -> a CHD (uses Batocera's chdman)
+  chd-to-iso     a DVD CHD -> an ISO
+  chd-to-cue     a CD CHD -> a CUE and its BIN track(s)
+  burn           an ISO -> an optical disc (needs xorriso, growisofs, wodim or cdrecord)
+
+A loader disc holds one folder per platform key, then one folder per game with
+root, emu, rom and the ROM file inside.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lib'))
+
+from skydisc_common import load_platforms  # noqa: E402
+from skydisc_iso import IsoError, build_iso, sanitize_label  # noqa: E402
+
+JOLIET_NAME_LIMIT = 64
+
+
+class BuilderError(Exception):
+    pass
+
+
+def plan_loader(source: str, platforms: dict[str, str]) -> list[dict[str, str]]:
+    """Read a source folder of <platform key>/<ROM files> into a disc plan."""
+    if not os.path.isdir(source):
+        raise BuilderError('That source folder is not there.')
+
+    discs: list[dict[str, str]] = []
+    unknown: list[str] = []
+    too_long: list[str] = []
+    conflicts: list[str] = []
+
+    try:
+        with os.scandir(source) as iterator:
+            top = sorted(iterator, key=lambda entry: entry.name)
+    except OSError as exc:
+        raise BuilderError('That source folder cannot be read: %s' % (exc.strerror or exc))
+
+    for entry in top:
+        if entry.name.startswith('.') or not entry.is_dir():
+            continue
+        key = entry.name
+        if key not in platforms:
+            unknown.append(key)
+            continue
+        try:
+            with os.scandir(entry.path) as iterator:
+                files = sorted((item for item in iterator if item.is_file() and not item.name.startswith('.')),
+                               key=lambda item: item.name)
+        except OSError as exc:
+            raise BuilderError('Cannot read %s: %s' % (entry.path, exc.strerror or exc))
+
+        seen: dict[str, str] = {}
+        for item in files:
+            stem = os.path.splitext(item.name)[0]
+            folded = stem.casefold()
+            if folded in seen:
+                conflicts.append('%s/%s and %s/%s share one game name' % (key, seen[folded], key, item.name))
+                continue
+            seen[folded] = item.name
+            if len(stem) > JOLIET_NAME_LIMIT:
+                too_long.append('%s/%s (game name is over %d characters)' % (key, item.name, JOLIET_NAME_LIMIT))
+                continue
+            if len(item.name) > JOLIET_NAME_LIMIT:
+                too_long.append('%s/%s (file name is over %d characters)' % (key, item.name, JOLIET_NAME_LIMIT))
+                continue
+            discs.append({'key': key, 'game': stem, 'file': item.name, 'source': item.path})
+
+    problems = []
+    if unknown:
+        problems.append('These folders are not platform keys Batocera can run: %s' % ', '.join(unknown))
+    if too_long:
+        problems.append('Joliet holds at most %d characters in a name:\n  %s'
+                        % (JOLIET_NAME_LIMIT, '\n  '.join(too_long)))
+    if conflicts:
+        problems.append('Keep one ROM per game (for a CUE disc, keep only the .cue and its .bin files '
+                        'will not be needed as separate games):\n  %s' % '\n  '.join(conflicts))
+    if problems:
+        raise BuilderError('\n'.join(problems))
+    if not discs:
+        raise BuilderError('No games found in %s. Put each ROM in a folder named by its platform key, '
+                           'for example psx/ or megadrive/.' % source)
+    return discs
+
+
+def write_loader_tree(discs: list[dict[str, str]], target: str) -> int:
+    """Write the loader disc's own shape into target. Return the game count."""
+    for disc in discs:
+        folder = os.path.join(target, disc['key'], disc['game'])
+        os.makedirs(folder, exist_ok=True)
+        shutil.copy2(disc['source'], os.path.join(folder, disc['file']))
+        for name, text in (('root', 'disc\n'), ('emu', disc['key'] + '\n'), ('rom', disc['file'] + '\n')):
+            with open(os.path.join(folder, name), 'w', encoding='utf-8', newline='\n') as handle:
+                handle.write(text)
+    return len(discs)
+
+
+def _output_dir(path: str | None, fallback: str) -> str:
+    directory = os.path.abspath(path) if path else fallback
+    os.makedirs(directory, exist_ok=True)
+    return directory
+
+
+def _ensure_free_file(path: str, force: bool) -> None:
+    if os.path.exists(path):
+        if not force:
+            raise BuilderError('%s already exists. Use --force to replace it.' % path)
+        if os.path.isdir(path):
+            raise BuilderError('%s is a folder, not a file.' % path)
+        os.remove(path)
+
+
+def _ensure_free_folder(path: str, force: bool) -> None:
+    if os.path.exists(path):
+        if not force:
+            raise BuilderError('%s already exists. Use --force to replace it.' % path)
+        if not os.path.isdir(path) or os.path.islink(path):
+            raise BuilderError('%s exists and is not a folder; remove it yourself.' % path)
+        shutil.rmtree(path)
+
+
+def _find_chdman() -> str:
+    candidates = [os.environ.get('SKYDISC_CHDMAN', ''), '/usr/bin/chdman', '/usr/bin/mame/chdman']
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    found = shutil.which('chdman')
+    if found:
+        return found
+    raise BuilderError('chdman was not found. Batocera ships it at /usr/bin/chdman (MAME package).')
+
+
+def _run_tool(command: list[str]) -> None:
+    """Run a tool with its output on the terminal; raise BuilderError on failure."""
+    try:
+        completed = subprocess.run(command)
+    except OSError as exc:
+        raise BuilderError('Cannot start %s: %s' % (command[0], exc.strerror or exc))
+    if completed.returncode != 0:
+        raise BuilderError('%s stopped with exit code %d.' % (os.path.basename(command[0]), completed.returncode))
+
+
+def cmd_loader_folder(args: argparse.Namespace) -> int:
+    source = os.path.abspath(args.source)
+    discs = plan_loader(source, load_platforms())
+    base = os.path.basename(source.rstrip(os.sep)) or 'disc'
+    outdir = _output_dir(args.output, os.path.dirname(source))
+    target = os.path.join(outdir, base + '-disc')
+    _ensure_free_folder(target, args.force)
+    temporary = target + '.building'
+    if os.path.exists(temporary):
+        shutil.rmtree(temporary)
+    try:
+        write_loader_tree(discs, temporary)
+        if os.path.exists(target):
+            shutil.rmtree(target)
+        os.rename(temporary, target)
+    except BaseException:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    print('Wrote %s (%d game(s)).' % (target, len(discs)))
+    print('Copy that folder to a USB drive or write it to a disc with any burner.')
+    return 0
+
+
+def cmd_loader_iso(args: argparse.Namespace) -> int:
+    source = os.path.abspath(args.source)
+    discs = plan_loader(source, load_platforms())
+    base = os.path.basename(source.rstrip(os.sep)) or 'disc'
+    outdir = _output_dir(args.output, os.path.dirname(source))
+    output = os.path.join(outdir, base + '.iso')
+    _ensure_free_file(output, args.force)
+    staging = tempfile.mkdtemp(prefix='skydisc-loader-')
+    try:
+        write_loader_tree(discs, staging)
+        label = sanitize_label(args.label or base)
+        build_iso(staging, output, label=label)
+    except IsoError as exc:
+        raise BuilderError(str(exc))
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    print('Wrote %s (%d game(s), label %s).' % (output, len(discs), label))
+    return 0
+
+
+def cmd_iso(args: argparse.Namespace) -> int:
+    source = os.path.abspath(args.folder)
+    if not os.path.isdir(source):
+        raise BuilderError('That folder is not there.')
+    base = os.path.basename(source.rstrip(os.sep)) or 'disc'
+    outdir = _output_dir(args.output, os.path.dirname(source))
+    output = os.path.join(outdir, base + '.iso')
+    _ensure_free_file(output, args.force)
+    label = sanitize_label(args.label or base)
+    try:
+        build_iso(source, output, label=label)
+    except IsoError as exc:
+        raise BuilderError(str(exc))
+    print('Wrote %s (label %s).' % (output, label))
+    return 0
+
+
+def cmd_chd(args: argparse.Namespace) -> int:
+    image = os.path.abspath(args.image)
+    if not os.path.isfile(image):
+        raise BuilderError('That disc image is not there.')
+    chdman = _find_chdman()
+    extension = os.path.splitext(image)[1].lower()
+    # A CD image is a CUE or a GDI; anything else is treated as a DVD image (an ISO).
+    mode = 'createcd' if extension in ('.cue', '.gdi') else 'createdvd'
+    base = os.path.splitext(os.path.basename(image))[0]
+    outdir = _output_dir(args.output, os.path.dirname(image))
+    output = os.path.join(outdir, base + '.chd')
+    _ensure_free_file(output, args.force)
+    _run_tool([chdman, mode, '-i', image, '-o', output])
+    if not os.path.isfile(output):
+        raise BuilderError('chdman finished but %s was not made.' % output)
+    print('Wrote %s.' % output)
+    return 0
+
+
+def _cmd_chd_extract(args: argparse.Namespace, kind: str) -> int:
+    image = os.path.abspath(args.image)
+    if not os.path.isfile(image):
+        raise BuilderError('That CHD is not there.')
+    chdman = _find_chdman()
+    base = os.path.splitext(os.path.basename(image))[0]
+    outdir = _output_dir(args.output, os.path.dirname(image))
+    if kind == 'dvd':
+        output = os.path.join(outdir, base + '.iso')
+        _ensure_free_file(output, args.force)
+        _run_tool([chdman, 'extractdvd', '-i', image, '-o', output])
+        if not os.path.isfile(output):
+            raise BuilderError('chdman finished but %s was not made.' % output)
+        print('Wrote %s.' % output)
+    else:
+        output = os.path.join(outdir, base + '.cue')
+        _ensure_free_file(output, args.force)
+        _run_tool([chdman, 'extractcd', '-i', image, '-o', output])
+        if not os.path.isfile(output):
+            raise BuilderError('chdman finished but %s was not made.' % output)
+        print('Wrote %s and its track files in %s.' % (output, outdir))
+    return 0
+
+
+def cmd_chd_to_iso(args: argparse.Namespace) -> int:
+    return _cmd_chd_extract(args, 'dvd')
+
+
+def cmd_chd_to_cue(args: argparse.Namespace) -> int:
+    return _cmd_chd_extract(args, 'cd')
+
+
+def cmd_burn(args: argparse.Namespace) -> int:
+    image = os.path.abspath(args.image)
+    if not os.path.isfile(image):
+        raise BuilderError('That ISO is not there.')
+    if not args.yes:
+        raise BuilderError('Burning erases the disc in the drive. Add --yes when you are sure.')
+    device = args.device
+    if not os.path.exists(device):
+        raise BuilderError('No drive at %s. Use --device /dev/sr0 (or the right one).' % device)
+    tools = [
+        ('growisofs', lambda: ['growisofs', '-dvd-compat', '-Z', '%s=%s' % (device, image)]),
+        ('xorriso', lambda: ['xorriso', '-as', 'cdrecord', '-v', '-eject', 'dev=' + device, image]),
+        ('wodim', lambda: ['wodim', '-v', 'dev=' + device, image]),
+        ('cdrecord', lambda: ['cdrecord', '-v', 'dev=' + device, image]),
+    ]
+    for name, builder in tools:
+        if shutil.which(name):
+            _run_tool(builder())
+            print('Burn finished on %s.' % device)
+            return 0
+    raise BuilderError('No burning tool was found (growisofs, xorriso, wodim or cdrecord). '
+                       'Batocera does not ship one. Write the ISO on another PC, or install a burning '
+                       'tool and run this job again.')
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog='skydisc-builder',
+        description='Create SkyDisc loader discs, ISO images and CHD files on Batocera.')
+    jobs = parser.add_subparsers(dest='job', required=True)
+
+    job = jobs.add_parser('loader-folder', help='a folder of games -> a loader disc folder')
+    job.add_argument('source', help='folder with one folder per platform key (psx/, megadrive/, ...)')
+    job.add_argument('-o', '--output', help='output folder (default: next to the source)')
+    job.add_argument('--force', action='store_true', help='replace an existing result')
+    job.set_defaults(func=cmd_loader_folder)
+
+    job = jobs.add_parser('loader-iso', help='a folder of games -> a loader disc ISO')
+    job.add_argument('source', help='folder with one folder per platform key (psx/, megadrive/, ...)')
+    job.add_argument('-o', '--output', help='output folder (default: next to the source)')
+    job.add_argument('--label', help='ISO volume label (default: the source folder name)')
+    job.add_argument('--force', action='store_true', help='replace an existing result')
+    job.set_defaults(func=cmd_loader_iso)
+
+    job = jobs.add_parser('iso', help='any folder -> an ISO (ISO 9660 + Joliet)')
+    job.add_argument('folder', help='folder to put into the ISO')
+    job.add_argument('-o', '--output', help='output folder (default: next to the folder)')
+    job.add_argument('--label', help='ISO volume label (default: the folder name)')
+    job.add_argument('--force', action='store_true', help='replace an existing result')
+    job.set_defaults(func=cmd_iso)
+
+    job = jobs.add_parser('chd', help='an ISO, CUE or GDI -> a CHD (chdman)')
+    job.add_argument('image', help='the .iso, .cue or .gdi file')
+    job.add_argument('-o', '--output', help='output folder (default: next to the image)')
+    job.add_argument('--force', action='store_true', help='replace an existing result')
+    job.set_defaults(func=cmd_chd)
+
+    job = jobs.add_parser('chd-to-iso', help='a DVD CHD -> an ISO (chdman extractdvd)')
+    job.add_argument('image', help='the .chd file')
+    job.add_argument('-o', '--output', help='output folder (default: next to the CHD)')
+    job.add_argument('--force', action='store_true', help='replace an existing result')
+    job.set_defaults(func=cmd_chd_to_iso)
+
+    job = jobs.add_parser('chd-to-cue', help='a CD CHD -> a CUE and BIN tracks (chdman extractcd)')
+    job.add_argument('image', help='the .chd file')
+    job.add_argument('-o', '--output', help='output folder (default: next to the CHD)')
+    job.add_argument('--force', action='store_true', help='replace an existing result')
+    job.set_defaults(func=cmd_chd_to_cue)
+
+    job = jobs.add_parser('burn', help='write an ISO to the optical drive')
+    job.add_argument('image', help='the .iso file')
+    job.add_argument('--device', default='/dev/sr0', help='optical drive (default: /dev/sr0)')
+    job.add_argument('--yes', action='store_true', help='confirm that the disc in the drive may be erased')
+    job.set_defaults(func=cmd_burn)
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        return args.func(args)
+    except (BuilderError, IsoError) as exc:
+        sys.stderr.write('skydisc-builder: %s\n' % exc)
+        return 1
+    except KeyboardInterrupt:
+        sys.stderr.write('skydisc-builder: stopped.\n')
+        return 130
+
+
+if __name__ == '__main__':
+    sys.exit(main())
