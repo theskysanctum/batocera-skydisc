@@ -1,0 +1,65 @@
+#!/bin/bash
+
+PIDFILE=/var/run/skydisc_loader.pid
+SCANNER=/userdata/system/skydisc/bin/skydisc-scan
+
+running() {
+    [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null
+}
+
+start() {
+    echo -n "Starting skydisc_loader: "
+    if running; then
+        echo "already running"
+        return 0
+    fi
+    if [ ! -f "$SCANNER" ]; then
+        echo "missing $SCANNER"
+        return 1
+    fi
+    start-stop-daemon -S -q -m -p "$PIDFILE" --startas /usr/bin/python3 --background -- "$SCANNER" --daemon >/dev/null 2>&1
+    RETVAL=$?
+    echo "done"
+    return $RETVAL
+}
+
+stop() {
+    echo -n "Stopping skydisc_loader: "
+    start-stop-daemon -K -q --retry TERM/5/KILL/2 -p "$PIDFILE" 2>/dev/null || true
+    rm -f "$PIDFILE"
+    echo "done"
+    return 0
+}
+
+status() {
+    if start-stop-daemon --status -q -p "$PIDFILE" 2>/dev/null; then
+        echo "started"
+    else
+        echo "stopped"
+    fi
+}
+
+restart() {
+    stop
+    start
+}
+
+case "$1" in
+    start)
+        start
+        ;;
+    stop)
+        stop
+        ;;
+    status)
+        status
+        ;;
+    restart)
+        restart
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|status|restart}"
+        ;;
+esac
+
+exit $?
