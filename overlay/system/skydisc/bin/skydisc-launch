@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""SkyDisc launch wrapper for Batocera.
+
+EmulationStation runs this for a .skydisc entry:
+
+  skydisc-launch %CONTROLLERSCONFIG% -system %SYSTEM% -rom %ROM% -gameinfoxml %GAMEINFOXML% -systemname %SYSTEMNAME%
+
+The wrapper reads the entry file, then reads the disc's own emu and rom files
+at launch time, maps the SkyDisc platform key to a Batocera system name, and
+replaces itself with batocera-launch for that system and the ROM path on the
+disc. Controller and game info arguments from EmulationStation are kept.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lib'))
+
+from skydisc_common import (  # noqa: E402
+    DiscError,
+    load_platforms,
+    log,
+    read_entry,
+    resolve_disc,
+)
+
+
+def fail(message: str) -> None:
+    log('launch failed: ' + message)
+    sys.stderr.write('skydisc-launch: %s\n' % message)
+    raise SystemExit(1)
+
+
+def option_index(argv: list[str], name: str) -> int | None:
+    try:
+        index = argv.index(name)
+    except ValueError:
+        return None
+    if index + 1 >= len(argv):
+        return None
+    return index
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+
+    rom_index = option_index(argv, '-rom')
+    if rom_index is None:
+        fail('no -rom entry was given')
+    entry_path = argv[rom_index + 1]
+
+    try:
+        entry = read_entry(entry_path)
+    except (OSError, ValueError) as exc:
+        fail('cannot read the disc entry %s: %s' % (entry_path, exc))
+
+    disc_folder = entry['disc']
+    try:
+        disc = resolve_disc(disc_folder, load_platforms())
+    except DiscError as exc:
+        fail('%s: %s' % (disc_folder, exc))
+
+    args = list(argv)
+    system_index = option_index(args, '-system')
+    if system_index is not None:
+        args[system_index + 1] = disc.system
+    else:
+        args[0:0] = ['-system', disc.system]
+    rom_index = option_index(args, '-rom')
+    if rom_index is None:
+        fail('no -rom entry was given')
+    args[rom_index + 1] = disc.rom_path
+
+    launcher = os.environ.get('SKYDISC_BATOCERA_LAUNCH', '/usr/bin/batocera-launch')
+    if not os.path.isfile(launcher) or not os.access(launcher, os.X_OK):
+        found = shutil.which('batocera-launch')
+        if not found:
+            fail('batocera-launch was not found at %s or on PATH' % launcher)
+        launcher = found
+
+    log('launch: entry=%s key=%s -> system=%s rom=%s' % (entry_path, disc.key, disc.system, disc.rom_path))
+    try:
+        os.execv(launcher, [launcher] + args)
+    except OSError as exc:
+        fail('cannot start %s: %s' % (launcher, exc))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
