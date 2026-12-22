@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""SkyDisc drive scanner for Batocera.
+
+Finds SkyDisc discs on mounted drives under /media and keeps one small
+.skydisc entry file per valid disc in /userdata/roms/skydisc. EmulationStation
+lists those entries as games in the SkyDisc system. The launch
+wrapper reads the real emu and rom files from the disc at start time.
+
+Usage:
+  skydisc-scan --daemon   run in the background (the service does this)
+  skydisc-scan --once     scan once and exit (manual refresh)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import sys
+import time
+import urllib.request
+from collections import Counter
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lib'))
+
+from skydisc_common import (  # noqa: E402
+    ENTRY_SUFFIX,
+    MARKER,
+    find_media_roots,
+    load_platforms,
+    log,
+    scan_media,
+)
+
+ES_API = 'http://127.0.0.1:1234'
+
+
+def entries_dir() -> str:
+    return os.environ.get('SKYDISC_ENTRIES_DIR', '/userdata/roms/skydisc')
+
+
+def _safe_name(name: str) -> str:
+    cleaned = ''.join(char for char in name if char >= ' ' and char != '/')
+    cleaned = cleaned.strip().strip('.')
+    return cleaned[:180] or 'disc'
+
+
+def _filename_for(name: str) -> str:
+    candidate = _safe_name(name)
+    while len((candidate + ENTRY_SUFFIX).encode('utf-8')) > 255:
+        candidate = candidate[:-1]
+    return candidate + ENTRY_SUFFIX
+
+
+def build_entries(discs) -> dict[str, str]:
+    """Map entry filename -> entry JSON for every valid disc."""
+    ordered = sorted(discs, key=lambda disc: disc.folder)
+    bases = [_safe_name(disc.name) for disc in ordered]
+    counts = Counter(base.lower() for base in bases)
+
+    entries: dict[str, str] = {}
+    used: set[str] = set()
+    for disc, base in zip(ordered, bases):
+        candidate = base
+        if counts[base.lower()] > 1:
+            qualifier = disc.collection.replace(' / ', ' ')
+            if not qualifier:
+                qualifier = os.path.basename(os.path.dirname(disc.folder)) or 'disc'
+            candidate = '%s (%s)' % (base, qualifier)
+        filename = _filename_for(candidate)
+        number = 2
+        while filename.lower() in used:
+            filename = _filename_for('%s (%d)' % (candidate, number))
+            number += 1
+        used.add(filename.lower())
+        body = json.dumps({'skydisc_disc': 1, 'disc': disc.folder}, ensure_ascii=False) + '\n'
+        entries[filename] = body
+    return entries
+
+
+def sync_entries(desired: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Make the entries folder match desired. Return (added_or_updated, removed)."""
+    directory = entries_dir()
+    os.makedirs(directory, exist_ok=True)
+    changed: list[str] = []
+    removed: list[str] = []
+
+    for filename, body in desired.items():
+        path = os.path.join(directory, filename)
+        try:
+            with open(path, encoding='utf-8') as handle:
+                if handle.read() == body:
+                    continue
+        except OSError:
+            pass
+        temporary = os.path.join(directory, '.%s.tmp' % filename)
+        with open(temporary, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write(body)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+        changed.append(filename)
+
+    try:
+        with os.scandir(directory) as iterator:
+            names = [entry.name for entry in iterator]
+    except OSError:
+        names = []
+
+    for name in names:
+        if name.startswith('.') and name.endswith(ENTRY_SUFFIX + '.tmp'):
+            try:
+                os.remove(os.path.join(directory, name))
+            except OSError:
+                pass
+            continue
+        if not name.endswith(ENTRY_SUFFIX) or name in desired:
+            continue
+        try:
+            os.remove(os.path.join(directory, name))
+            removed.append(name)
+        except OSError:
+            pass
+
+    return changed, removed
+
+
+def clear_entries() -> int:
+    directory = entries_dir()
+    try:
+        with os.scandir(directory) as iterator:
+            names = [entry.name for entry in iterator]
+    except OSError:
+        return 0
+    removed = 0
+    for name in names:
+        managed = name.endswith(ENTRY_SUFFIX) or (
+            name.startswith('.') and name.endswith(ENTRY_SUFFIX + '.tmp'))
+        if not managed:
+            continue
+        try:
+            os.remove(os.path.join(directory, name))
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def request_reload() -> bool:
+    """Ask EmulationStation to reload its game lists. True when it accepted."""
+    try:
+        with urllib.request.urlopen(ES_API + '/isIdle', timeout=2) as response:
+            idle = response.read().decode('utf-8', 'replace')
+    except Exception:
+        return False
+    if 'true' not in idle:
+        return False
+    try:
+        with urllib.request.urlopen(ES_API + '/reloadgames', timeout=3) as response:
+            response.read()
+        return True
+    except Exception:
+        return False
+
+
+def do_scan() -> bool:
+    """Scan every mounted drive and sync the entries folder. True on change."""
+    platforms = load_platforms()
+    discs, errors = scan_media(platforms)
+    log('scan: %d disc(s), %d problem(s)' % (len(discs), len(errors)))
+    for line in errors:
+        log('problem: ' + line)
+    desired = build_entries(discs)
+    changed, removed = sync_entries(desired)
+    if changed or removed:
+        log('entries: %d added or updated, %d removed' % (len(changed), len(removed)))
+    return bool(changed or removed)
+
+
+def signature() -> str:
+    """Cheap check for a drive coming or going.
+
+    Each mount root is listed with whether it carries the disc marker at its
+    root. A change starts a full scan; the folders inside a drive wait for the
+    next drive change or a manual scan, so a slow optical disc is not walked on
+    a timer.
+    """
+    parts = []
+    for root in find_media_roots():
+        marker = 1 if os.path.isfile(os.path.join(root, MARKER)) else 0
+        parts.append('%s|%d' % (root, marker))
+    return ' '.join(sorted(parts))
+
+
+def run_daemon() -> int:
+    running = True
+
+    def stop(_signum, _frame):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    try:
+        poll = float(os.environ.get('SKYDISC_POLL_SECONDS', '5') or '5')
+    except ValueError:
+        poll = 5.0
+    if poll < 1.0:
+        poll = 1.0
+
+    log('service started')
+    pending = do_scan()
+    if pending and request_reload():
+        pending = False
+        log('asked EmulationStation to reload the game lists')
+    last_signature = signature()
+
+    while running:
+        deadline = time.monotonic() + poll
+        while running and time.monotonic() < deadline:
+            time.sleep(min(0.25, poll))
+        if not running:
+            break
+        current = signature()
+        if current != last_signature:
+            last_signature = current
+            if do_scan():
+                pending = True
+        if pending and request_reload():
+            pending = False
+            log('asked EmulationStation to reload the game lists')
+
+    removed = clear_entries()
+    log('service stopped (%d entries removed)' % removed)
+    if removed:
+        request_reload()
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog='skydisc-scan',
+        description='Scan mounted drives for SkyDisc discs and update the EmulationStation entries.')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--once', action='store_true', help='scan once and exit (default)')
+    group.add_argument('--daemon', action='store_true', help='stay running and rescan when drives change')
+    args = parser.parse_args()
+
+    if args.daemon:
+        return run_daemon()
+    changed = do_scan()
+    if changed and not request_reload():
+        log('EmulationStation did not take the reload request; restart it or reboot to see the change.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
