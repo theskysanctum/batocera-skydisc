@@ -315,10 +315,11 @@ def _volume_descriptor(kind: str, root: IsoDir, label: str, total_sectors: int,
     root_record = _make_record(_record_extent(root, kind), _record_size(root, kind), True,
                                b'\x00', dt7)
     desc[156:190] = root_record
-    for offset, length, text in ((190, 128, ''), (318, 128, ''),
-                                 (446, 128, ''), (574, 128, 'SKYDISC BUILDER'),
-                                 (702, 37, ''), (739, 37, ''), (776, 37, '')):
-        desc[813:830] = dt17
+    for offset, length, text in ((190, 128, ''), (318, 128, ''), (446, 128, ''),
+                                 (574, 128, 'SKYDISC BUILDER'), (702, 37, ''),
+                                 (739, 37, ''), (776, 37, '')):
+        desc[offset:offset + length] = text.encode('ascii')[:length].ljust(length, b' ')
+    desc[813:830] = dt17
     desc[830:847] = dt17
     desc[847:864] = b'0' * 16 + b'\x00'
     desc[864:881] = b'0' * 16 + b'\x00'
