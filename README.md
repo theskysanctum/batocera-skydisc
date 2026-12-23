@@ -81,7 +81,7 @@ sh /userdata/batocera-skydisc/install.sh uninstall
   bios-state.json             temporary list of copied BIOS files (while a game runs)
 /userdata/system/services/skydisc_loader
 /userdata/system/configs/emulationstation/es_systems_skydisc.cfg
-/userdata/roms/skydisc/       entry files (.skydisc) and theme.xml; SkySets use one subfolder
+/userdata/roms/skydisc/       entry files (.skydisc) and theme.xml; each SkySet uses one subfolder
 ```
 
 EmulationStation checks a system's own folder for a `theme.xml` before it looks at theme sets. The SkyDisc system folder is `/userdata/roms/skydisc/`, so the installer writes a `theme.xml` there. The installer builds that file from Batocera's built-in Carbon theme (`/usr/share/emulationstation/themes/es-theme-carbon/theme.xml`), points its include paths and relative paths at the built-in files, and sets the `system` view logo to `/userdata/system/skydisc/theme/skydisc.svg`. This fixes the logo: older SkyDisc versions made a same-name wrapper under `/userdata/system/configs/emulationstation/themes/`, but EmulationStation also scans `/etc/emulationstation/themes/` (a symlink to `/usr/share/emulationstation/themes/`) last, so the built-in Carbon theme replaced the wrapper. Install updates remove an old SkyDisc wrapper. The SkyDisc screen uses this system theme (based on Carbon) even when another global theme is selected. If `/userdata/roms/skydisc/theme.xml` already exists and was not made by SkyDisc, the installer leaves it alone and prints a warning. Restart EmulationStation or reboot after install so the theme and logo load.
@@ -92,12 +92,29 @@ The log is `/var/log/skydisc-loader.log`.
 
 - `skydisc_loader` runs `skydisc-scan --daemon`. Every 5 seconds it makes a cheap check of mounted drives under `/media` (a drive added or removed, or a `root` marker appearing at a drive root). On a change, on service start and on service stop it does a full scan.
 - Optical discs: Batocera mounts USB, SD and NVMe drives by itself, but not optical drives. On each check the scanner looks at `/dev/sr*`. When a drive holds a disc with an ISO 9660 or UDF filesystem, the scanner mounts it read-only at `/media/skydisc-sr0` (one folder per drive). The disc then scans like any other drive, so a burned loader CD/DVD shows its games without a manual mount. The scanner unmounts it when the disc is removed and on service stop. `uninstall` also releases a leftover mount.
-- A full scan reads every mounted drive up to 4 folders deep (at most 2000 folders), and finds folders that hold the `root` marker. A folder with `root`, `emu` and `rom` is one game. A folder with `root` and `emu` and no `rom` marker is a **SkySet** (see below). A disc or SkySet can sit at the root of the drive, in a folder, or in a nested collection.
+- A full scan reads every mounted drive up to 4 folders deep (at most 2000 folders), and finds folders that hold the `root` marker. A folder with `root`, `emu` and `rom` is one game. A folder with `root` and `emu` and no `rom` marker is a **SkySet** (see below). One disc can hold several SkySet folders. A SkySet can sit directly at the drive or disc root, in a folder, or in a nested collection.
 - `emu` holds one platform key. It is mapped to a Batocera system with `platforms.json` (276 keys: all 275 systems in Batocera's `es_systems.yml`, plus the alias `amigaocsecs` -> `amiga500`; other keys map to the same name, for example `psx` -> `psx` and `megadrive` -> `megadrive`). This includes Batocera's ports, applications, Windows and system folders. Keys that Batocera does not list as a system, such as `teknoparrot`, `switch` and `voxatron`, are skipped. A disc or SkySet with an unknown key, a missing ROM file or a `rom` path outside its folder is skipped; the reason is written to the log.
-- A **SkySet** folder holds one platform's games directly in the folder:
+- A **SkySet** folder holds one platform's games directly in the folder. Several SkySet folders can sit on one disc, and they share one `bios/` folder at the disc root:
 
   ```
-  My Favorites/
+  My Disc/
+    bios/              shared by every SkySet on this disc
+      scph5501.bin
+    PSX Favorites/
+      root
+      emu       one line: psx
+      Alpha.chd
+      Beta.chd
+    SNES Favorites/
+      root
+      emu       one line: snes
+      Delta.sfc
+  ```
+
+  A SkySet can also sit directly at the drive or disc root. Put `root`, `emu` and the ROM files there, with no extra folder:
+
+  ```
+  My Disc/
     root
     emu       one line: psx
     Alpha.chd
@@ -105,7 +122,7 @@ The log is `/var/log/skydisc-loader.log`.
   ```
 
   Every ROM file in a SkySet is one game. Two files with the same name before the extension count as one game: a `.cue` wins over `.bin` track files; for other pairs the first file is kept and a warning goes to the log. A SkySet with no ROM files is skipped with a log line.
-- Each valid disc becomes one entry file `/userdata/roms/skydisc/<Game Name>.skydisc`. Each SkySet game becomes `/userdata/roms/skydisc/<SkySet folder>/<Game Name>.skydisc`, so EmulationStation shows a folder named after the SkySet folder; open it and pick a game. Two discs or SkySets with the same folder name get a qualifier with their collection or drive name. EmulationStation lists the entries under **SkyDisc**, which appears once at least one entry exists.
+- Each valid disc becomes one entry file `/userdata/roms/skydisc/<Game Name>.skydisc`. Each SkySet game becomes `/userdata/roms/skydisc/<SkySet folder>/<Game Name>.skydisc`, so EmulationStation shows a folder named after the SkySet folder; open it and pick a game. A SkySet at the drive or disc root uses the name of that root folder (for an optical disc, `skydisc-sr0`). Two discs or SkySets with the same folder name get a qualifier with their collection or drive name. EmulationStation lists the entries under **SkyDisc**, which appears once at least one entry exists.
 - When you start a game, the wrapper `skydisc-launch` reads the entry, then the disc's `emu` and `rom` files (or, in a SkySet, the folder's `emu` and the entry's ROM file), and runs:
 
   ```
@@ -113,7 +130,7 @@ The log is `/var/log/skydisc-loader.log`.
   ```
 
   EmulationStation's own arguments (`-p1index`, `-gameinfoxml`, `-systemname`, ...) are passed through. Emulators, cores and per-system settings therefore work as usual in Batocera (for example `psx.emulator=...` in `batocera.conf`). What can run depends on the emulator's support for the disc's ROM file (CHD, CUE/BIN, ISO, ...).
-- **BIOS files**: A disc root (the root of the mounted disc or drive) can hold a `bios/` folder beside the game folders. When you start a game, the wrapper gets the Batocera system name from `emu` (mapped by `platforms.json`) and reads that system's `biosFiles` paths from `/usr/bin/batocera-systems`. For each path (for example `bios/scph5501.bin` or `bios/ps2/ps2-0230a-20080220.bin`), it looks for the same relative path inside the disc root `bios/` folder and copies it into `/userdata/bios/` only when the target file does not exist. It creates missing subfolders. It never overwrites an existing BIOS file, and it ignores files that Batocera does not list for that system. It records the files it copied in `/userdata/system/skydisc/bios-state.json`, waits for `batocera-launch` to finish, then removes only those copied files (and empty folders it made). A `bios-state.json` left by a crash is cleaned at the next launch. If `batocera-systems` is missing or has no entry for the system, the wrapper writes a warning to the log and starts the game without copying BIOS files.
+- **BIOS files**: A disc root (the root of the mounted disc or drive) can hold a `bios/` folder beside the game folders. One `bios/` folder at the disc root serves every SkySet on that disc. When you start a game, the wrapper gets the Batocera system name from `emu` (mapped by `platforms.json`) and reads that system's `biosFiles` paths from `/usr/bin/batocera-systems`. For each path (for example `bios/scph5501.bin` or `bios/ps2/ps2-0230a-20080220.bin`), it looks for the same relative path inside the disc root `bios/` folder and copies it into `/userdata/bios/` only when the target file does not exist. It creates missing subfolders. It never overwrites an existing BIOS file, and it ignores files that Batocera does not list for that system. It records the files it copied in `/userdata/system/skydisc/bios-state.json`, waits for `batocera-launch` to finish, then removes only those copied files (and empty folders it made). A `bios-state.json` left by a crash is cleaned at the next launch. If `batocera-systems` is missing or has no entry for the system, the wrapper writes a warning to the log and starts the game without copying BIOS files.
 - On service stop, all `.skydisc` entries are removed. The service is enabled at boot through Batocera's normal service setting, so it is listed under **SERVICES** in EmulationStation.
 - If you add a disc folder to a drive that is already plugged in, the drive list does not change, so run a manual refresh or restart the service:
 
@@ -170,7 +187,7 @@ Loader jobs follow these rules:
 - Source folders must be platform keys that Batocera can run. A top-level `bios/` folder is not a platform key: loader jobs copy it, with all its subfolders, to the disc root `bios/` folder. Hidden files and folders in `bios/` are skipped.
 - One ROM per game, and game name and file name each at most 64 characters (the Joliet limit). Names inside `bios/` have the same 64-character limit per file or folder name.
 - Each game is written as `<key>/<game>/root`, `emu`, `rom` and the ROM file; `root` contains `disc`, `emu` contains the key, `rom` contains the file name. The optional `bios/` folder sits beside the platform folders at the disc root.
-- Loader jobs write to `<source folder name>-disc/` or `<source folder name>.iso` in the output folder. They still make one game per folder. A hand-made disc can use a SkySet folder instead; see *How the loader works*.
+- Loader jobs write to `<source folder name>-disc/` or `<source folder name>.iso` in the output folder. They still make one game per folder. A hand-made disc can use one or more SkySet folders instead; see *How the loader works*.
 
 XISO jobs use `extract-xiso`:
 
