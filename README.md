@@ -1,8 +1,7 @@
 # SkyDisc for Batocera
 
-A `/userdata` overlay for Batocera (x86_64 PC). It adds three things with one installer:
+A `/userdata` overlay for Batocera (x86_64 PC). It adds:
 
-- **Installer**: `install.sh` copies the overlay into `/userdata`, enables and starts the service.
 - **Loader**: a drive scanner service that also mounts a burned CD/DVD by itself, a *SkyDisc* system in EmulationStation with its own platform logo, and a launch wrapper that reads a disc's `emu` and `rom` files (or a SkySet's `emu` and ROM file), copies missing BIOS files from the disc root `bios/` folder, and starts the game with `batocera-launch`.
 - **Creator**: `skydisc-builder`, a command-line tool that makes loader discs, ISOs, CHD files and Xbox XISO images.
 
@@ -13,52 +12,37 @@ No Batocera image rebuild is needed, and nothing outside `/userdata` is changed.
 - Batocera x86_64 PC with `/usr/bin/batocera-launch` (current Batocera releases; check with `ls -l /usr/bin/batocera-launch`). Older images that only have `emulatorlauncher.py` do not have this command.
 - Python 3 (Batocera has it at `/usr/bin/python3`).
 - Batocera's `/usr/bin/batocera-systems` (Batocera ships it). SkyDisc reads its BIOS list for the game's system. If the file is missing or has no entry for the system, SkyDisc writes a warning to the log and starts the game without copying BIOS files.
-- `chdman` for the CHD jobs (Batocera ships it at `/usr/bin/chdman` or `/usr/bin/mame/chdman`). The installer checks it and prints a warning if it is missing.
+- `chdman` for the CHD jobs (Batocera ships it at `/usr/bin/chdman` or `/usr/bin/mame/chdman`). Sunset checks it and logs a warning if it is missing.
 - An optical drive for burned CD/DVD loader discs, or for the `burn` job. The overlay includes a static `xorriso` burner, so no other burning tool is needed.
-- Internet during install for `extract-xiso`, the Xbox ISO tool (x86_64 build from the XboxDev release, checked with SHA-256). Without internet the rest of SkyDisc still installs; run `install.sh` again later to get it.
-- Root SSH access (`ssh root@batocera`).
+- Internet during install for `extract-xiso`, the Xbox ISO tool (x86_64 build from the XboxDev release, checked with SHA-256). Without internet the rest of SkyDisc still installs; choose **Update** for SkyDisc in Sunset later to get it.
+- Sunset, the add-ons app for Batocera. SkyDisc is installed from Sunset's Ports menu; see *Install*.
+- Root SSH access to install Sunset (`ssh root@batocera`).
 
 This overlay was written against the Batocera source tree from December 2026. It has been installed and used on a real Batocera x86_64 machine: SkyDisc and its system logo work. The SkySet feature has not been tested on a real machine yet; see *What was checked* at the end.
 
 ## Install
 
-### One command (BUA and RGSX style)
+SkyDisc has no installer script of its own. Install **Sunset**, the add-ons app for Batocera, and install SkyDisc from its list.
+
+### One-line Sunset install
 
 On Batocera (SSH, or F1 -> Applications -> xterm), run:
 
 ```
-curl -fsSL https://theskysanctum.com/batocera-skydisc/install.sh | sh
-
-# remove it again
-curl -fsSL https://theskysanctum.com/batocera-skydisc/install.sh | sh -s -- uninstall
+curl -fsSL https://theskysanctum.com/batocera-sunset/install.sh | sh
 ```
 
-This serves the `install.sh` of the `theskysanctum/batocera-skydisc` repository through GitHub Pages. The same file is also at `https://raw.githubusercontent.com/theskysanctum/batocera-skydisc/main/install.sh`. When the script is piped, it downloads the overlay archive (`https://codeload.github.com/theskysanctum/batocera-skydisc/tar.gz/refs/heads/main`), unpacks it into a temporary folder and installs from there. To use another source, set `SKYDISC_REPO_OWNER`, `SKYDISC_REPO_NAME`, `SKYDISC_REPO_BRANCH`, `SKYDISC_REPO_SUBDIR` (folder inside the repository; empty for the root) or `SKYDISC_ARCHIVE_URL` (a tar.gz URL). The script works with `sh` and `bash`.
+Then restart EmulationStation if the port does not show, open **Ports**, start **Sunset**, pick **SkyDisc** and choose **Install**. Sunset downloads the SkyDisc archive from this GitHub repository (`https://codeload.github.com/theskysanctum/batocera-skydisc/tar.gz/refs/heads/main`), unpacks it, copies the overlay into `/userdata`, enables and starts `skydisc_loader` (in `system.services`), downloads `extract-xiso` (with a SHA-256 check), checks for `chdman`, and writes the SkyDisc system theme with the platform logo. If EmulationStation is idle, Sunset asks it to reload its game lists. Otherwise restart EmulationStation or reboot so the system, theme and logo load.
 
-### From a copy on the device
+To update SkyDisc later, choose **Update** for SkyDisc in Sunset. To remove SkyDisc, choose **Remove** for SkyDisc in Sunset and confirm. Sunset stops and disables `skydisc_loader`, removes the SkyDisc files and its system theme, and keeps your own disc folders and builder output. You can also remove it from SSH with `python3 /userdata/roms/ports/.data/sunset/sunset_ui.py --remove-addon skydisc`.
 
-1. Copy this folder to Batocera, for example:
-
-   ```
-   scp -r batocera-skydisc root@batocera:/userdata/
-   ```
-
-2. Log in and run the installer:
-
-   ```
-   ssh root@batocera
-   sh /userdata/batocera-skydisc/install.sh
-   ```
-
-3. The installer copies the files, enables `skydisc_loader` (in `system.services`) and starts it. It also downloads `extract-xiso` (with a SHA-256 check), checks for `chdman` and installs the SkyDisc system theme with the platform logo. If EmulationStation is idle it is asked to reload its game lists; otherwise restart EmulationStation or reboot so the system, theme and logo load.
-
-Run `install.sh` again to update. To remove everything:
+To remove Sunset itself (this does not remove SkyDisc or other installed add-ons):
 
 ```
-sh /userdata/batocera-skydisc/install.sh uninstall
+curl -fsSL https://theskysanctum.com/batocera-sunset/install.sh | sh -s -- uninstall
 ```
 
-`uninstall` removes the overlay files, the `.skydisc` entries, the SkyDisc system theme and any BIOS files still listed in its temporary state file; it does not touch builder output in your own folders or a `theme.xml` you put there yourself. `--userdata DIR` lets you install into a different or test folder (the service is not registered then).
+See the [Sunset README](https://github.com/theskysanctum/batocera-sunset#readme) for Sunset's own checks and options.
 
 ## What gets installed
 
@@ -69,7 +53,7 @@ sh /userdata/batocera-skydisc/install.sh uninstall
   bin/skydisc-launch          EmulationStation launch wrapper
   bin/skydisc-builder         creator (command line)
   bin/xorriso                 static burner (GNU xorriso 1.5.8.pl02, GPLv3)
-  bin/extract-xiso            Xbox ISO tool (downloaded by install.sh, x86_64)
+  bin/extract-xiso            Xbox ISO tool (downloaded by Sunset, x86_64)
   licenses/xorriso-NOTICE.txt source and license note for xorriso
   licenses/extract-xiso-LICENSE.TXT  extract-xiso license (downloaded with it)
   lib/skydisc_common.py       shared disc rules
@@ -84,14 +68,14 @@ sh /userdata/batocera-skydisc/install.sh uninstall
 /userdata/roms/skydisc/       entry files (.skydisc) and theme.xml; each SkySet uses one subfolder
 ```
 
-EmulationStation checks a system's own folder for a `theme.xml` before it looks at theme sets. The SkyDisc system folder is `/userdata/roms/skydisc/`, so the installer writes a `theme.xml` there. The installer builds that file from Batocera's built-in Carbon theme (`/usr/share/emulationstation/themes/es-theme-carbon/theme.xml`), points its include paths and relative paths at the built-in files, and sets the `system` view logo to `/userdata/system/skydisc/theme/skydisc.svg`. This fixes the logo: older SkyDisc versions made a same-name wrapper under `/userdata/system/configs/emulationstation/themes/`, but EmulationStation also scans `/etc/emulationstation/themes/` (a symlink to `/usr/share/emulationstation/themes/`) last, so the built-in Carbon theme replaced the wrapper. Install updates remove an old SkyDisc wrapper. The SkyDisc screen uses this system theme (based on Carbon) even when another global theme is selected. If `/userdata/roms/skydisc/theme.xml` already exists and was not made by SkyDisc, the installer leaves it alone and prints a warning. Restart EmulationStation or reboot after install so the theme and logo load.
+EmulationStation checks a system's own folder for a `theme.xml` before it looks at theme sets. The SkyDisc system folder is `/userdata/roms/skydisc/`, so Sunset writes a `theme.xml` there. Sunset builds that file from Batocera's built-in Carbon theme (`/usr/share/emulationstation/themes/es-theme-carbon/theme.xml`), points its include paths and relative paths at the built-in files, and sets the `system` view logo to `/userdata/system/skydisc/theme/skydisc.svg`. This fixes the logo: older SkyDisc versions made a same-name wrapper under `/userdata/system/configs/emulationstation/themes/`, but EmulationStation also scans `/etc/emulationstation/themes/` (a symlink to `/usr/share/emulationstation/themes/`) last, so the built-in Carbon theme replaced the wrapper. SkyDisc updates through Sunset remove an old SkyDisc wrapper. The SkyDisc screen uses this system theme (based on Carbon) even when another global theme is selected. If `/userdata/roms/skydisc/theme.xml` already exists and was not made by SkyDisc, Sunset leaves it alone and writes a warning to the log. Restart EmulationStation or reboot after install so the theme and logo load.
 
 The log is `/var/log/skydisc-loader.log`.
 
 ## How the loader works
 
 - `skydisc_loader` runs `skydisc-scan --daemon`. Every 5 seconds it makes a cheap check of mounted drives under `/media` (a drive added or removed, or a `root` marker appearing at a drive root). On a change, on service start and on service stop it does a full scan.
-- Optical discs: Batocera mounts USB, SD and NVMe drives by itself, but not optical drives. On each check the scanner looks at `/dev/sr*`. When a drive holds a disc with an ISO 9660 or UDF filesystem, the scanner mounts it read-only at `/media/skydisc-sr0` (one folder per drive). The disc then scans like any other drive, so a burned loader CD/DVD shows its games without a manual mount. The scanner unmounts it when the disc is removed and on service stop. `uninstall` also releases a leftover mount.
+- Optical discs: Batocera mounts USB, SD and NVMe drives by itself, but not optical drives. On each check the scanner looks at `/dev/sr*`. When a drive holds a disc with an ISO 9660 or UDF filesystem, the scanner mounts it read-only at `/media/skydisc-sr0` (one folder per drive). The disc then scans like any other drive, so a burned loader CD/DVD shows its games without a manual mount. The scanner unmounts it when the disc is removed and on service stop.
 - A full scan reads every mounted drive up to 4 folders deep (at most 2000 folders), and finds folders that hold the `root` marker. A folder with `root`, `emu` and `rom` is one game. A folder with `root` and `emu` and no `rom` marker is a **SkySet** (see below). One disc can hold several SkySet folders. A SkySet can sit directly at the drive or disc root, in a folder, or in a nested collection.
 - `emu` holds one platform key. It is mapped to a Batocera system with `platforms.json` (276 keys: all 275 systems in Batocera's `es_systems.yml`, plus the alias `amigaocsecs` -> `amiga500`; other keys map to the same name, for example `psx` -> `psx` and `megadrive` -> `megadrive`). This includes Batocera's ports, applications, Windows and system folders. Keys that Batocera does not list as a system, such as `teknoparrot`, `switch` and `voxatron`, are skipped. A disc or SkySet with an unknown key, a missing ROM file or a `rom` path outside its folder is skipped; the reason is written to the log.
 - A **SkySet** folder holds one platform's games directly in the folder. Several SkySet folders can sit on one disc, and they share one `bios/` folder at the disc root:
@@ -199,15 +183,15 @@ Limits of the creator on Batocera:
 
 - The ISO writer handles files under 4 GiB, up to 7 folders below the root, no symlinks, and names up to 64 characters. It writes plain ISO 9660 names plus Joliet names; Linux (and therefore Batocera) mounts the Joliet tree, so long names, spaces and non-ASCII characters are kept.
 - `burn` uses the bundled `bin/xorriso` first. It is a static x86_64 build of GNU xorriso 1.5.8.pl02 (GPLv3); the source link and build notes are in `licenses/xorriso-NOTICE.txt`. If that file is missing, `burn` looks for `growisofs`, `xorriso`, `wodim` or `cdrecord` on `PATH`.
-- `xiso` and `xiso-extract` need `bin/extract-xiso` (BSD-4-Clause, x86_64 only). `install.sh` downloads it from the pinned XboxDev release `build-202609111233`, checks its SHA-256 and installs its license file. If the download fails, it prints a warning and the rest of SkyDisc still installs.
+- `xiso` and `xiso-extract` need `bin/extract-xiso` (BSD-4-Clause, x86_64 only). Sunset downloads it from the pinned XboxDev release `build-202609111233`, checks its SHA-256 and installs its license file. If the download fails, Sunset logs a warning and the rest of SkyDisc still installs.
 - RVZ output is not included: Batocera's Dolphin is built without DolphinTool.
 
 ## What was checked
 
 Built and checked on a Linux PC, and installed on a real Batocera x86_64 device:
 
-- Real Batocera device: SkyDisc works. The installer ran, the loader service started, EmulationStation showed the SkyDisc system and its logo, and SkyDisc launched games. Disc-root BIOS support worked: missing files were copied into `/userdata/bios` and removed after the game exited. The SkyDisc system `theme.xml` showed the SkyDisc logo in place of the built-in Carbon logo.
-- Python files compile; the service script and `install.sh` pass `bash -n`; the ES config file is well-formed XML.
+- Real Batocera device: SkyDisc works. It was installed, the loader service started, EmulationStation showed the SkyDisc system and its logo, and SkyDisc launched games. Disc-root BIOS support worked: missing files were copied into `/userdata/bios` and removed after the game exited. The SkyDisc system `theme.xml` showed the SkyDisc logo in place of the built-in Carbon logo.
+- Python files compile; the service script passes `bash -n`; the ES config file is well-formed XML.
 - Scanner `--once`: valid discs at different depths, a disc at a drive root, duplicate names, an unsupported platform key and a missing ROM file. Entries, qualifiers and log lines were correct, and a removed disc's entry was removed. A SkySet with two ROM files made a folder with two entries; removing one ROM removed one entry; eject removed the folder. An empty SkySet and two files with the same game name were logged as problems, and a `.cue` with a `.bin` track file became one `.cue` game.
 - Scanner `--daemon`: a new entry appeared after a marker change at a drive root; on SIGTERM the daemon removed its entries and logged the stop.
 - Optical mount with stub `blkid`, `mount` and `umount` commands and a fake mount table (a temp folder stood in for `/media`): an `iso9660` disc and a `udf` disc were mounted read-only at `skydisc-sr0` and `skydisc-sr1` in that folder. A drive with no disc, a drive with a non-optical filesystem and a drive mounted by hand were left alone. A failed mount was logged once. An ejected disc, a removed drive and service stop unmounted the folder. A `--once` scan found the games on a mounted optical disc and wrote the entry, and a removed disc removed the entry. The daemon mounted a disc inserted while it was running, and removed the entry after an eject.
@@ -220,8 +204,7 @@ Built and checked on a Linux PC, and installed on a real Batocera x86_64 device:
 - Bundled `xorriso`: the file is a static x86_64 ELF build (no interpreter) and reports GNU xorriso 1.5.8.pl02. It wrote an ISO from a test folder with `-as mkisofs`; the ISO had the `CD001` signature and `xorriso -find` listed the files, including a name with a space.
 - Creator `xiso` and `xiso-extract` with a stub `extract-xiso`: folder create (`-c`), in-place rewrite (`-r`, old image kept as `.old`), extract (`-x -d`), output paths, `--force` refusal and replace, missing tool, missing source, tool failure and a run that made no output.
 - Creator `burn`: used the bundled `bin/xorriso` path by default and passed `-as cdrecord -v -eject dev=<device> <iso>`; used an override when set; used a `wodim` on `PATH` when the bundled file was missing; no burner, no `--yes` and no drive each stopped with the expected message.
-- `install.sh` install and uninstall against a test `--userdata` folder: files, permissions, executable bits and cleanup were correct; the installed scanner ran. It copied the bundled `xorriso` (mode 755) and its notice. With a local test zip URL it downloaded `extract-xiso`, checked the SHA-256, installed the binary (mode 755) and its license (mode 644); it rejected a bad checksum, warned but still installed when the download failed, reported `chdman` found at the given path, printed the missing-`chdman` warning on a machine without it, and uninstall removed the tools.
-- Theme logo: `skydisc.svg` and `skydisc-w.svg` are well-formed XML with a 660x136 viewBox and only filled `<path>` elements (no text, fonts or external files). With a fake built-in Carbon theme, `install.sh` wrote `/userdata/roms/skydisc/theme.xml` as a copy of the built-in theme with its relative include paths rewritten to the built-in folder and the `system` view logo path pointing at `/userdata/system/skydisc/theme/skydisc.svg`; it removed an old SkyDisc theme wrapper, left a foreign `theme.xml` and a foreign old wrapper unchanged, and only warned when the built-in theme was missing. The same check with the real built-in Carbon `theme.xml` from the Batocera tree kept its 22 subset blocks, rewrote all 107 root-relative paths and added the logo override. Uninstall removed the SkyDisc `theme.xml` and kept a foreign one. It also removed unchanged logo copies made by older SkyDisc versions and kept a user's own logo.
-- `install.sh` piped (`cat install.sh | sh -s -- --userdata DIR`, and with `bash`): tested against a local HTTP server and live from `https://theskysanctum.com/batocera-skydisc/install.sh` (GitHub Pages; the same file at `https://raw.githubusercontent.com/theskysanctum/batocera-skydisc/main/install.sh` returned HTTP 200). It downloaded the archive from GitHub, unpacked and installed the overlay into a test folder; the installed scanner and builder printed their help; piped uninstall removed the overlay files. A bad URL stopped with exit code 1. Without `--userdata` on a non-Batocera machine it refuses with a clear message.
+- SkyDisc install through Sunset (Linux PC, test userdata folders): Sunset installed the overlay from this repository's GitHub archive with the expected files, permissions and executable bits. It checked `extract-xiso` with SHA-256, warned but still installed when the XISO download failed, logged the missing-`chdman` warning, and installed the theme logo from a fake built-in Carbon theme.
+- Theme logo: `skydisc.svg` and `skydisc-w.svg` are well-formed XML with a 660x136 viewBox and only filled `<path>` elements (no text, fonts or external files). With a fake built-in Carbon theme, Sunset writes `/userdata/roms/skydisc/theme.xml` as a copy of the built-in theme with its relative include paths rewritten to the built-in folder and the `system` view logo path pointing at `/userdata/system/skydisc/theme/skydisc.svg`; it removes an old SkyDisc theme wrapper, leaves a foreign `theme.xml` and a foreign old wrapper unchanged, and only logs a warning when the built-in theme is missing. The same check with the real built-in Carbon `theme.xml` from the Batocera tree kept its 22 subset blocks, rewrote all 107 root-relative paths and added the logo override. Sunset's Remove action removes the SkyDisc `theme.xml`, the old theme wrapper and unchanged logo copies made by SkyDisc, and keeps a user's own logo; Sunset's tests cover this.
 
 Not checked yet on a real Batocera device: the SkySet feature, service start/stop at boot through `batocera-services` and `S99userservices`, real optical discs, real `chdman` conversions, real burning to a disc, and real Xbox image conversions with `extract-xiso` (the xiso job tests used a stub; the real downloaded binary was only started with `-h`).

@@ -202,8 +202,8 @@ def _find_extract_xiso() -> str:
     found = shutil.which('extract-xiso')
     if found:
         return found
-    raise BuilderError('extract-xiso was not found. Run install.sh again to download it into '
-                       '/userdata/system/skydisc/bin/.')
+    raise BuilderError('extract-xiso was not found. Choose Update for SkyDisc in Sunset to '
+                       'download it into /userdata/system/skydisc/bin/.')
 
 
 def _run_tool(command: list[str]) -> None:
@@ -389,7 +389,8 @@ def _burner_command(device: str, image: str) -> list[str]:
         if found:
             return builder(found)
     raise BuilderError('No burning tool was found. The SkyDisc overlay includes bin/xorriso; '
-                       'run install.sh again, or install growisofs, xorriso, wodim or cdrecord.')
+                       'choose Update for SkyDisc in Sunset, or install growisofs, xorriso, '
+                       'wodim or cdrecord.')
 
 
 def cmd_burn(args: argparse.Namespace) -> int:
