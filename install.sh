@@ -28,6 +28,11 @@ XISO_URL="${SKYDISC_EXTRACT_XISO_URL:-https://github.com/XboxDev/extract-xiso/re
 XISO_SHA256="${SKYDISC_EXTRACT_XISO_SHA256:-c4b9fbf86b57c74d07fb643522740ae82034d8280ccde24528752cd1cb0b798d}"
 SKIP_XISO="${SKYDISC_SKIP_XISO:-0}"
 
+# EmulationStation themes: the built-in theme folder and its theme-set name.
+# SKYDISC_THEMES_DIR is for tests on a machine without Batocera.
+THEMES_DIR="${SKYDISC_THEMES_DIR:-/usr/share/emulationstation/themes}"
+THEME_NAME="${SKYDISC_THEME_NAME:-es-theme-carbon}"
+
 USERDATA="/userdata"
 ACTION="install"
 SERVICE="skydisc_loader"
@@ -247,6 +252,119 @@ check_chdman() {
     fi
 }
 
+copy_logo() {
+    # $1 source file, $2 destination file. Never replaces an existing logo.
+    src="$1"
+    dest="$2"
+    [ -f "$src" ] || return 0
+    [ -e "$dest" ] && return 0
+    mkdir -p "$(dirname "$dest")" 2>/dev/null || return 0
+    cp "$src" "$dest" 2>/dev/null || return 0
+    chmod 644 "$dest" 2>/dev/null || true
+}
+
+install_theme_logo() {
+    # EmulationStation reads a system logo only from the active theme.
+    # 1. Make a theme wrapper under /userdata for the built-in Carbon theme.
+    # 2. Add the logo to logo folders of other themes under /userdata/themes.
+    src_dir="$USERDATA/system/skydisc/theme"
+    svg="$src_dir/skydisc.svg"
+    if [ ! -f "$svg" ]; then
+        echo "WARNING: the SkyDisc logo is missing from the overlay; themes were left unchanged." >&2
+        return 0
+    fi
+
+    builtin="$THEMES_DIR/$THEME_NAME"
+    wrapper="$USERDATA/system/configs/emulationstation/themes/$THEME_NAME"
+    if [ -f "$builtin/theme.xml" ] && [ -d "$builtin/art/logos" ]; then
+        if [ -e "$wrapper" ] && [ ! -f "$wrapper/.skydisc-theme" ]; then
+            echo "WARNING: $wrapper exists and was not made by SkyDisc; left unchanged." >&2
+        else
+            rm -rf "$wrapper"
+            if mkdir -p "$wrapper/art/logos"; then
+                : > "$wrapper/.skydisc-theme"
+                for entry in "$builtin"/*; do
+                    [ -e "$entry" ] || continue
+                    name=$(basename "$entry")
+                    [ "$name" = "art" ] && continue
+                    ln -s "$entry" "$wrapper/$name" 2>/dev/null || true
+                done
+                for entry in "$builtin/art"/*; do
+                    [ -e "$entry" ] || continue
+                    name=$(basename "$entry")
+                    [ "$name" = "logos" ] && continue
+                    ln -s "$entry" "$wrapper/art/$name" 2>/dev/null || true
+                done
+                for entry in "$builtin/art/logos"/*; do
+                    [ -e "$entry" ] || continue
+                    name=$(basename "$entry")
+                    ln -s "$entry" "$wrapper/art/logos/$name" 2>/dev/null || true
+                done
+                if cp "$svg" "$wrapper/art/logos/skydisc.svg"; then
+                    chmod 644 "$wrapper/art/logos/skydisc.svg" 2>/dev/null || true
+                    if [ -f "$src_dir/skydisc-w.svg" ]; then
+                        cp "$src_dir/skydisc-w.svg" "$wrapper/art/logos/skydisc-w.svg" 2>/dev/null || true
+                        chmod 644 "$wrapper/art/logos/skydisc-w.svg" 2>/dev/null || true
+                    fi
+                    echo "Theme logo installed for $THEME_NAME ($wrapper)."
+                else
+                    echo "WARNING: cannot copy the SkyDisc logo into $wrapper." >&2
+                fi
+            else
+                echo "WARNING: cannot make $wrapper." >&2
+            fi
+        fi
+    else
+        echo "WARNING: $builtin/theme.xml was not found; the built-in theme was left unchanged." >&2
+    fi
+
+    for theme_dir in "$USERDATA/themes"/*; do
+        [ -d "$theme_dir" ] || continue
+        for logos in "$theme_dir/art/logos" "$theme_dir/logos" "$theme_dir/images/logos"; do
+            [ -d "$logos" ] || continue
+            [ -L "$logos" ] && continue
+            copy_logo "$svg" "$logos/skydisc.svg"
+            copy_logo "$src_dir/skydisc-w.svg" "$logos/skydisc-w.svg"
+        done
+    done
+}
+
+same_file() {
+    [ -f "$1" ] && [ -f "$2" ] || return 1
+    if command -v cmp >/dev/null 2>&1; then
+        cmp -s "$1" "$2"
+    else
+        [ "$(sha256_file "$1" 2>/dev/null || true)" = "$(sha256_file "$2" 2>/dev/null || true)" ]
+    fi
+}
+
+remove_logo_copy() {
+    # $1 destination, $2 installed logo. Remove only an unchanged copy.
+    dest="$1"
+    src="$2"
+    [ -f "$dest" ] && [ -f "$src" ] || return 0
+    if same_file "$src" "$dest"; then
+        rm -f "$dest"
+    fi
+}
+
+uninstall_theme_logo() {
+    src_dir="$USERDATA/system/skydisc/theme"
+    wrapper="$USERDATA/system/configs/emulationstation/themes/$THEME_NAME"
+    if [ -f "$wrapper/.skydisc-theme" ]; then
+        rm -rf "$wrapper"
+    fi
+    for theme_dir in "$USERDATA/themes"/*; do
+        [ -d "$theme_dir" ] || continue
+        for logos in "$theme_dir/art/logos" "$theme_dir/logos" "$theme_dir/images/logos"; do
+            [ -d "$logos" ] || continue
+            [ -L "$logos" ] && continue
+            remove_logo_copy "$logos/skydisc.svg" "$src_dir/skydisc.svg"
+            remove_logo_copy "$logos/skydisc-w.svg" "$src_dir/skydisc-w.svg"
+        done
+    done
+}
+
 install_overlay() {
     echo "Installing SkyDisc into $USERDATA ..."
 
@@ -278,6 +396,8 @@ install_overlay() {
     cp -a "$OVERLAY/system/configs/emulationstation/es_systems_skydisc.cfg" \
           "$USERDATA/system/configs/emulationstation/es_systems_skydisc.cfg" || exit 1
     chmod 644 "$USERDATA/system/configs/emulationstation/es_systems_skydisc.cfg" || exit 1
+
+    install_theme_logo
 
     mkdir -p "$USERDATA/roms/skydisc"
     if [ -f "$OVERLAY/roms/skydisc/.keep" ]; then
@@ -320,6 +440,8 @@ uninstall_overlay() {
             rmdir "$mount_point" 2>/dev/null || true
         fi
     done
+
+    uninstall_theme_logo
 
     rm -f "$USERDATA/system/services/skydisc_loader"
     rm -f "$USERDATA/system/configs/emulationstation/es_systems_skydisc.cfg"
