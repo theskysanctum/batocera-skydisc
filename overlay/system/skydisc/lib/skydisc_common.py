@@ -86,6 +86,30 @@ def decode_mount_path(text: str) -> str:
     return re.sub(r'\\([0-7]{3})', lambda match: chr(int(match.group(1), 8)), text)
 
 
+def read_mounts() -> list[tuple[str, str, str]]:
+    """(device, mount point, filesystem type) for every mounted filesystem.
+
+    SKYDISC_PROC_MOUNTS names another mount table file; it is a test seam.
+    """
+    path = os.environ.get('SKYDISC_PROC_MOUNTS', '/proc/mounts')
+    mounts: list[tuple[str, str, str]] = []
+    try:
+        with open(path, encoding='utf-8', errors='replace') as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mounts.append((parts[0], decode_mount_path(parts[1]), parts[2]))
+    except OSError:
+        pass
+    return mounts
+
+
+def media_base() -> str:
+    """Folder where Batocera mounts drives. SKYDISC_MEDIA_BASE is a test seam."""
+    return (os.environ.get('SKYDISC_MEDIA_BASE') or '/media').rstrip('/') or '/'
+
+
 def find_media_roots() -> list[str]:
     """Mounted drives under /media (Batocera's storage manager mounts there).
 
@@ -96,20 +120,13 @@ def find_media_roots() -> list[str]:
         path = os.path.abspath(os.path.expanduser(fixed))
         return [path] if os.path.isdir(path) else []
 
+    base = media_base()
     roots = set()
-    try:
-        with open('/proc/mounts', encoding='utf-8', errors='replace') as handle:
-            for line in handle:
-                parts = line.split()
-                if len(parts) < 3:
-                    continue
-                mount = decode_mount_path(parts[1])
-                if mount == '/media' or not mount.startswith('/media/'):
-                    continue
-                if os.path.isdir(mount):
-                    roots.add(mount)
-    except OSError:
-        pass
+    for _device, mount, _fstype in read_mounts():
+        if mount == base or not mount.startswith(base + '/'):
+            continue
+        if os.path.isdir(mount):
+            roots.add(mount)
     return sorted(roots)
 
 

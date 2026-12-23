@@ -6,6 +6,10 @@ Finds SkyDisc discs on mounted drives under /media and keeps one small
 lists those entries as games in the SkyDisc system. The launch
 wrapper reads the real emu and rom files from the disc at start time.
 
+Batocera does not auto-mount optical drives, so this scanner mounts a burned
+CD/DVD with a filesystem read-only under /media while it is in the drive, and
+unmounts it when the disc is removed or the daemon stops.
+
 Usage:
   skydisc-scan --daemon   run in the background (the service does this)
   skydisc-scan --once     scan once and exit (manual refresh)
@@ -32,6 +36,7 @@ from skydisc_common import (  # noqa: E402
     log,
     scan_media,
 )
+from skydisc_optical import ensure_optical, release_optical  # noqa: E402
 
 ES_API = 'http://127.0.0.1:1234'
 
@@ -210,6 +215,7 @@ def run_daemon() -> int:
         poll = 1.0
 
     log('service started')
+    ensure_optical()
     pending = do_scan()
     if pending and request_reload():
         pending = False
@@ -222,6 +228,7 @@ def run_daemon() -> int:
             time.sleep(min(0.25, poll))
         if not running:
             break
+        ensure_optical()
         current = signature()
         if current != last_signature:
             last_signature = current
@@ -231,8 +238,9 @@ def run_daemon() -> int:
             pending = False
             log('asked EmulationStation to reload the game lists')
 
+    optical_released = release_optical()
     removed = clear_entries()
-    log('service stopped (%d entries removed)' % removed)
+    log('service stopped (%d entries removed, %d optical mounts released)' % (removed, optical_released))
     if removed:
         request_reload()
     return 0
@@ -249,6 +257,7 @@ def main() -> int:
 
     if args.daemon:
         return run_daemon()
+    ensure_optical()
     changed = do_scan()
     if changed and not request_reload():
         log('EmulationStation did not take the reload request; restart it or reboot to see the change.')
