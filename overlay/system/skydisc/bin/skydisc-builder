@@ -4,6 +4,7 @@
 Jobs:
   loader-folder  a folder of games (<key>/<rom files>) -> a loader disc folder
   loader-iso     the same -> an ISO, with the loader disc layout inside
+  skyset         the same -> a SkySet disc folder (one SkySet folder per key)
   iso            any folder -> an ISO (ISO 9660 + Joliet, built in Python)
   chd            an ISO, CUE or GDI -> a CHD (uses Batocera's chdman)
   chd-to-iso     a DVD CHD -> an ISO
@@ -13,7 +14,9 @@ Jobs:
   burn           an ISO -> an optical disc (uses the bundled xorriso)
 
 A loader disc holds one folder per platform key, then one folder per game with
-root, emu, rom and the ROM file inside.
+root, emu, rom and the ROM file inside. With --skyset on a loader job, or with
+the skyset job, a disc holds one SkySet folder per platform key instead: root,
+emu and all ROM files for that key directly inside the key folder.
 """
 
 from __future__ import annotations
@@ -113,6 +116,21 @@ def write_loader_tree(discs: list[dict[str, str]], target: str) -> int:
     return len(discs)
 
 
+def write_skyset_tree(discs: list[dict[str, str]], target: str) -> int:
+    """Write one SkySet folder per platform key into target. Return the set count."""
+    keys: list[str] = []
+    for disc in discs:
+        folder = os.path.join(target, disc['key'])
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+            keys.append(disc['key'])
+            for name, text in (('root', 'disc\n'), ('emu', disc['key'] + '\n')):
+                with open(os.path.join(folder, name), 'w', encoding='utf-8', newline='\n') as handle:
+                    handle.write(text)
+        shutil.copy2(disc['source'], os.path.join(folder, disc['file']))
+    return len(keys)
+
+
 def _output_dir(path: str | None, fallback: str) -> str:
     directory = os.path.abspath(path) if path else fallback
     os.makedirs(directory, exist_ok=True)
@@ -181,14 +199,20 @@ def cmd_loader_folder(args: argparse.Namespace) -> int:
     if os.path.exists(temporary):
         shutil.rmtree(temporary)
     try:
-        write_loader_tree(discs, temporary)
+        if args.skyset:
+            sets = write_skyset_tree(discs, temporary)
+        else:
+            write_loader_tree(discs, temporary)
         if os.path.exists(target):
             shutil.rmtree(target)
         os.rename(temporary, target)
     except BaseException:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
-    print('Wrote %s (%d game(s)).' % (target, len(discs)))
+    if args.skyset:
+        print('Wrote %s (%d game(s) in %d SkySet(s)).' % (target, len(discs), sets))
+    else:
+        print('Wrote %s (%d game(s)).' % (target, len(discs)))
     print('Copy that folder to a USB drive or write it to a disc with any burner.')
     return 0
 
@@ -202,14 +226,44 @@ def cmd_loader_iso(args: argparse.Namespace) -> int:
     _ensure_free_file(output, args.force)
     staging = tempfile.mkdtemp(prefix='skydisc-loader-')
     try:
-        write_loader_tree(discs, staging)
+        if args.skyset:
+            sets = write_skyset_tree(discs, staging)
+        else:
+            write_loader_tree(discs, staging)
         label = sanitize_label(args.label or base)
         build_iso(staging, output, label=label)
     except IsoError as exc:
         raise BuilderError(str(exc))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    print('Wrote %s (%d game(s), label %s).' % (output, len(discs), label))
+    if args.skyset:
+        print('Wrote %s (%d game(s) in %d SkySet(s), label %s).'
+              % (output, len(discs), sets, label))
+    else:
+        print('Wrote %s (%d game(s), label %s).' % (output, len(discs), label))
+    return 0
+
+
+def cmd_skyset(args: argparse.Namespace) -> int:
+    source = os.path.abspath(args.source)
+    discs = plan_loader(source, load_platforms())
+    base = os.path.basename(source.rstrip(os.sep)) or 'disc'
+    outdir = _output_dir(args.output, os.path.dirname(source))
+    target = os.path.join(outdir, base + '-skyset')
+    _ensure_free_folder(target, args.force)
+    temporary = target + '.building'
+    if os.path.exists(temporary):
+        shutil.rmtree(temporary)
+    try:
+        sets = write_skyset_tree(discs, temporary)
+        if os.path.exists(target):
+            shutil.rmtree(target)
+        os.rename(temporary, target)
+    except BaseException:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    print('Wrote %s (%d game(s) in %d SkySet(s)).' % (target, len(discs), sets))
+    print('Copy that folder to a USB drive, or burn it with the iso and burn jobs.')
     return 0
 
 
@@ -360,12 +414,14 @@ def cmd_burn(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog='skydisc-builder',
-        description='Create SkyDisc loader discs, ISO images, CHD files and Xbox XISO images on Batocera.')
+        description='Create SkyDisc loader discs, SkySets, ISO images, CHD files and Xbox XISO images on Batocera.')
     jobs = parser.add_subparsers(dest='job', required=True)
 
     job = jobs.add_parser('loader-folder', help='a folder of games -> a loader disc folder')
     job.add_argument('source', help='folder with one folder per platform key (psx/, megadrive/, ...)')
     job.add_argument('-o', '--output', help='output folder (default: next to the source)')
+    job.add_argument('--skyset', action='store_true',
+                     help='write one SkySet folder per platform key instead of one folder per game')
     job.add_argument('--force', action='store_true', help='replace an existing result')
     job.set_defaults(func=cmd_loader_folder)
 
@@ -373,8 +429,16 @@ def build_parser() -> argparse.ArgumentParser:
     job.add_argument('source', help='folder with one folder per platform key (psx/, megadrive/, ...)')
     job.add_argument('-o', '--output', help='output folder (default: next to the source)')
     job.add_argument('--label', help='ISO volume label (default: the source folder name)')
+    job.add_argument('--skyset', action='store_true',
+                     help='write one SkySet folder per platform key instead of one folder per game')
     job.add_argument('--force', action='store_true', help='replace an existing result')
     job.set_defaults(func=cmd_loader_iso)
+
+    job = jobs.add_parser('skyset', help='a folder of games -> a SkySet disc folder')
+    job.add_argument('source', help='folder with one folder per platform key (psx/, megadrive/, ...)')
+    job.add_argument('-o', '--output', help='output folder (default: next to the source)')
+    job.add_argument('--force', action='store_true', help='replace an existing result')
+    job.set_defaults(func=cmd_skyset)
 
     job = jobs.add_parser('iso', help='any folder -> an ISO (ISO 9660 + Joliet)')
     job.add_argument('folder', help='folder to put into the ISO')
