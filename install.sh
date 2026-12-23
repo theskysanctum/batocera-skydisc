@@ -252,81 +252,101 @@ check_chdman() {
     fi
 }
 
-copy_logo() {
-    # $1 source file, $2 destination file. Never replaces an existing logo.
-    src="$1"
-    dest="$2"
-    [ -f "$src" ] || return 0
-    [ -e "$dest" ] && return 0
-    mkdir -p "$(dirname "$dest")" 2>/dev/null || return 0
-    cp "$src" "$dest" 2>/dev/null || return 0
-    chmod 644 "$dest" 2>/dev/null || true
+cleanup_bios_leftovers() {
+    # Remove BIOS files that a crashed or killed launch left behind.
+    helper="$USERDATA/system/skydisc/lib/skydisc_bios.py"
+    [ -f "$helper" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    SKYDISC_BIOS_DIR="$USERDATA/bios" \
+    SKYDISC_BIOS_STATE="$USERDATA/system/skydisc/bios-state.json" \
+        python3 "$helper" --cleanup >/dev/null 2>&1 || true
 }
 
 install_theme_logo() {
-    # EmulationStation reads a system logo only from the active theme.
-    # 1. Make a theme wrapper under /userdata for the built-in Carbon theme.
-    # 2. Add the logo to logo folders of other themes under /userdata/themes.
+    # EmulationStation checks <system path>/theme.xml before any theme set.
+    # The SkyDisc system path is /userdata/roms/skydisc, so a small theme.xml
+    # there can include the built-in Carbon theme and set the SkyDisc logo.
     src_dir="$USERDATA/system/skydisc/theme"
     svg="$src_dir/skydisc.svg"
     if [ ! -f "$svg" ]; then
-        echo "WARNING: the SkyDisc logo is missing from the overlay; themes were left unchanged." >&2
+        echo "WARNING: the SkyDisc logo is missing from the overlay; the system theme was left unchanged." >&2
         return 0
     fi
 
     builtin="$THEMES_DIR/$THEME_NAME"
-    wrapper="$USERDATA/system/configs/emulationstation/themes/$THEME_NAME"
-    if [ -f "$builtin/theme.xml" ] && [ -d "$builtin/art/logos" ]; then
-        if [ -e "$wrapper" ] && [ ! -f "$wrapper/.skydisc-theme" ]; then
-            echo "WARNING: $wrapper exists and was not made by SkyDisc; left unchanged." >&2
-        else
-            rm -rf "$wrapper"
-            if mkdir -p "$wrapper/art/logos"; then
-                : > "$wrapper/.skydisc-theme"
-                for entry in "$builtin"/*; do
-                    [ -e "$entry" ] || continue
-                    name=$(basename "$entry")
-                    [ "$name" = "art" ] && continue
-                    ln -s "$entry" "$wrapper/$name" 2>/dev/null || true
-                done
-                for entry in "$builtin/art"/*; do
-                    [ -e "$entry" ] || continue
-                    name=$(basename "$entry")
-                    [ "$name" = "logos" ] && continue
-                    ln -s "$entry" "$wrapper/art/$name" 2>/dev/null || true
-                done
-                for entry in "$builtin/art/logos"/*; do
-                    [ -e "$entry" ] || continue
-                    name=$(basename "$entry")
-                    ln -s "$entry" "$wrapper/art/logos/$name" 2>/dev/null || true
-                done
-                if cp "$svg" "$wrapper/art/logos/skydisc.svg"; then
-                    chmod 644 "$wrapper/art/logos/skydisc.svg" 2>/dev/null || true
-                    if [ -f "$src_dir/skydisc-w.svg" ]; then
-                        cp "$src_dir/skydisc-w.svg" "$wrapper/art/logos/skydisc-w.svg" 2>/dev/null || true
-                        chmod 644 "$wrapper/art/logos/skydisc-w.svg" 2>/dev/null || true
-                    fi
-                    echo "Theme logo installed for $THEME_NAME ($wrapper)."
-                else
-                    echo "WARNING: cannot copy the SkyDisc logo into $wrapper." >&2
-                fi
-            else
-                echo "WARNING: cannot make $wrapper." >&2
-            fi
-        fi
-    else
-        echo "WARNING: $builtin/theme.xml was not found; the built-in theme was left unchanged." >&2
+    roms="$USERDATA/roms/skydisc"
+    target="$roms/theme.xml"
+
+    # Remove the old wrapper from SkyDisc versions before this theme fix.
+    old_wrapper="$USERDATA/system/configs/emulationstation/themes/$THEME_NAME"
+    if [ -f "$old_wrapper/.skydisc-theme" ]; then
+        rm -rf "$old_wrapper"
     fi
 
-    for theme_dir in "$USERDATA/themes"/*; do
-        [ -d "$theme_dir" ] || continue
-        for logos in "$theme_dir/art/logos" "$theme_dir/logos" "$theme_dir/images/logos"; do
-            [ -d "$logos" ] || continue
-            [ -L "$logos" ] && continue
-            copy_logo "$svg" "$logos/skydisc.svg"
-            copy_logo "$src_dir/skydisc-w.svg" "$logos/skydisc-w.svg"
-        done
-    done
+    if [ ! -f "$builtin/theme.xml" ]; then
+        echo "WARNING: $builtin/theme.xml was not found; no SkyDisc system theme was installed." >&2
+        return 0
+    fi
+    if [ -L "$target" ] || { [ -e "$target" ] && ! grep -q 'skydisc-system-theme' "$target" 2>/dev/null; }; then
+        echo "WARNING: $target exists and was not made by SkyDisc; left unchanged." >&2
+        return 0
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "WARNING: python3 was not found; no SkyDisc system theme was installed." >&2
+        return 0
+    fi
+    if ! mkdir -p "$roms"; then
+        echo "WARNING: cannot make $roms." >&2
+        return 0
+    fi
+    temp="$roms/.theme.xml.skydisc-tmp"
+    if python3 - "$builtin/theme.xml" "$temp" "$svg" "$builtin" <<'PYEOF'
+import sys
+import xml.etree.ElementTree as ET
+
+source, target, logo, builtin = sys.argv[1:5]
+builtin = builtin.rstrip('/')
+parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+try:
+    tree = ET.parse(source, parser=parser)
+except Exception as exc:
+    sys.stderr.write('cannot read %s: %s\n' % (source, exc))
+    raise SystemExit(1)
+root = tree.getroot()
+if root.tag != 'theme':
+    sys.stderr.write('%s has no theme tag\n' % source)
+    raise SystemExit(1)
+# Root-relative paths in the copied theme (includes and variables) must point
+# at the read-only built-in theme folder, not at /userdata/roms/skydisc.
+for element in root.iter():
+    if not isinstance(element.tag, str):
+        continue
+    text = (element.text or '').strip()
+    if text.startswith('./'):
+        element.text = builtin + text[1:]
+root.insert(0, ET.Comment(' skydisc-system-theme: made by SkyDisc; removed on uninstall. '))
+view = ET.SubElement(root, 'view', {'name': 'system'})
+image = ET.SubElement(view, 'image', {'name': 'logo'})
+path = ET.SubElement(image, 'path')
+path.text = logo
+try:
+    ET.indent(tree, space='  ')
+except AttributeError:
+    pass
+tree.write(target, encoding='utf-8', xml_declaration=True)
+PYEOF
+    then
+        chmod 644 "$temp" 2>/dev/null || true
+        if mv -f "$temp" "$target" 2>/dev/null; then
+            echo "System theme installed ($target)."
+        else
+            rm -f "$temp"
+            echo "WARNING: cannot write $target." >&2
+        fi
+    else
+        rm -f "$temp"
+        echo "WARNING: cannot write $target." >&2
+    fi
 }
 
 same_file() {
@@ -350,10 +370,15 @@ remove_logo_copy() {
 
 uninstall_theme_logo() {
     src_dir="$USERDATA/system/skydisc/theme"
+    target="$USERDATA/roms/skydisc/theme.xml"
+    if [ -f "$target" ] && [ ! -L "$target" ] && grep -q 'skydisc-system-theme' "$target" 2>/dev/null; then
+        rm -f "$target"
+    fi
     wrapper="$USERDATA/system/configs/emulationstation/themes/$THEME_NAME"
     if [ -f "$wrapper/.skydisc-theme" ]; then
         rm -rf "$wrapper"
     fi
+    # Remove unchanged logo copies made by SkyDisc versions before this fix.
     for theme_dir in "$USERDATA/themes"/*; do
         [ -d "$theme_dir" ] || continue
         for logos in "$theme_dir/art/logos" "$theme_dir/logos" "$theme_dir/images/logos"; do
@@ -373,8 +398,9 @@ install_overlay() {
     fi
 
     mkdir -p "$USERDATA/system" "$USERDATA/system/services" \
-             "$USERDATA/system/configs/emulationstation" "$USERDATA/roms" || exit 1
+             "$USERDATA/system/configs/emulationstation" "$USERDATA/roms/skydisc" || exit 1
 
+    cleanup_bios_leftovers
     rm -rf "$USERDATA/system/skydisc"
     cp -a "$OVERLAY/system/skydisc" "$USERDATA/system/skydisc" || exit 1
     rm -rf "$USERDATA/system/skydisc/bin/__pycache__" "$USERDATA/system/skydisc/lib/__pycache__"
@@ -387,6 +413,7 @@ install_overlay() {
     fi
     chmod 644 "$USERDATA/system/skydisc/lib/skydisc_common.py" \
               "$USERDATA/system/skydisc/lib/skydisc_optical.py" \
+              "$USERDATA/system/skydisc/lib/skydisc_bios.py" \
               "$USERDATA/system/skydisc/lib/skydisc_iso.py" \
               "$USERDATA/system/skydisc/platforms.json" || exit 1
 
@@ -399,7 +426,6 @@ install_overlay() {
 
     install_theme_logo
 
-    mkdir -p "$USERDATA/roms/skydisc"
     if [ -f "$OVERLAY/roms/skydisc/.keep" ]; then
         cp -a "$OVERLAY/roms/skydisc/.keep" "$USERDATA/roms/skydisc/.keep"
     fi
@@ -441,6 +467,7 @@ uninstall_overlay() {
         fi
     done
 
+    cleanup_bios_leftovers
     uninstall_theme_logo
 
     rm -f "$USERDATA/system/services/skydisc_loader"
@@ -448,7 +475,8 @@ uninstall_overlay() {
     rm -rf "$USERDATA/system/skydisc"
 
     if [ -d "$USERDATA/roms/skydisc" ]; then
-        rm -f "$USERDATA/roms/skydisc/.keep" "$USERDATA/roms/skydisc/"*.skydisc
+        rm -f "$USERDATA/roms/skydisc/.keep" "$USERDATA/roms/skydisc/"*.skydisc \
+              "$USERDATA/roms/skydisc/.theme.xml.skydisc-tmp"
         rmdir "$USERDATA/roms/skydisc" 2>/dev/null || true
     fi
 
