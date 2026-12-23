@@ -18,7 +18,7 @@ No Batocera image rebuild is needed, and nothing outside `/userdata` is changed.
 - Internet during install for `extract-xiso`, the Xbox ISO tool (x86_64 build from the XboxDev release, checked with SHA-256). Without internet the rest of SkyDisc still installs; run `install.sh` again later to get it.
 - Root SSH access (`ssh root@batocera`).
 
-This overlay was written against the Batocera source tree from December 2026. It has **not been run on a real Batocera machine yet**; see *What was checked* at the end.
+This overlay was written against the Batocera source tree from December 2026. It has been installed and used on a real Batocera x86_64 machine: SkyDisc and its system logo work. The SkySet feature has not been tested on a real machine yet; see *What was checked* at the end.
 
 ## Install
 
@@ -187,8 +187,9 @@ Limits of the creator on Batocera:
 
 ## What was checked
 
-Built and checked on a Linux PC (not on a Batocera device):
+Built and checked on a Linux PC, and installed on a real Batocera x86_64 device:
 
+- Real Batocera device: SkyDisc works. The installer ran, the loader service started, EmulationStation showed the SkyDisc system and its logo, and SkyDisc launched games. Disc-root BIOS support worked: missing files were copied into `/userdata/bios` and removed after the game exited. The SkyDisc system `theme.xml` showed the SkyDisc logo in place of the built-in Carbon logo.
 - Python files compile; the service script and `install.sh` pass `bash -n`; the ES config file is well-formed XML.
 - Scanner `--once`: valid discs at different depths, a disc at a drive root, duplicate names, an unsupported platform key and a missing ROM file. Entries, qualifiers and log lines were correct, and a removed disc's entry was removed. A SkySet with two ROM files made a folder with two entries; removing one ROM removed one entry; eject removed the folder. An empty SkySet and two files with the same game name were logged as problems, and a `.cue` with a `.bin` track file became one `.cue` game.
 - Scanner `--daemon`: a new entry appeared after a marker change at a drive root; on SIGTERM the daemon removed its entries and logged the stop.
@@ -206,4 +207,4 @@ Built and checked on a Linux PC (not on a Batocera device):
 - Theme logo: `skydisc.svg` and `skydisc-w.svg` are well-formed XML with a 660x136 viewBox and only filled `<path>` elements (no text, fonts or external files). With a fake built-in Carbon theme, `install.sh` wrote `/userdata/roms/skydisc/theme.xml` as a copy of the built-in theme with its relative include paths rewritten to the built-in folder and the `system` view logo path pointing at `/userdata/system/skydisc/theme/skydisc.svg`; it removed an old SkyDisc theme wrapper, left a foreign `theme.xml` and a foreign old wrapper unchanged, and only warned when the built-in theme was missing. The same check with the real built-in Carbon `theme.xml` from the Batocera tree kept its 22 subset blocks, rewrote all 107 root-relative paths and added the logo override. Uninstall removed the SkyDisc `theme.xml` and kept a foreign one. It also removed unchanged logo copies made by older SkyDisc versions and kept a user's own logo.
 - `install.sh` piped (`cat install.sh | sh -s -- --userdata DIR`, and with `bash`): tested against a local HTTP server and live from `https://theskysanctum.com/batocera-skydisc/install.sh` (GitHub Pages; the same file at `https://raw.githubusercontent.com/theskysanctum/batocera-skydisc/main/install.sh` returned HTTP 200). It downloaded the archive from GitHub, unpacked and installed the overlay into a test folder; the installed scanner and builder printed their help; piped uninstall removed the overlay files. A bad URL stopped with exit code 1. Without `--userdata` on a non-Batocera machine it refuses with a clear message.
 
-Not checked, because no Batocera device was available: real boot service start/stop through `batocera-services` and `S99userservices`, EmulationStation showing the custom system, the new system `theme.xml` and logo and calling the wrapper, real `batocera-launch` and emulator runs with `/usr/bin/batocera-systems` and `/userdata/bios` (including a real disc), real drives and optical discs, real `chdman` conversions, real burning to a disc, and real Xbox image conversions with `extract-xiso` (the xiso job tests used a stub; the real downloaded binary was only started with `-h`).
+Not checked yet on a real Batocera device: the SkySet feature, service start/stop at boot through `batocera-services` and `S99userservices`, real optical discs, real `chdman` conversions, real burning to a disc, and real Xbox image conversions with `extract-xiso` (the xiso job tests used a stub; the real downloaded binary was only started with `-h`).
