@@ -42,8 +42,9 @@ To remove Sunset and its add-ons (including SkyDisc, Night Sky and RGSX):
 curl -fsSL https://theskysanctum.com/batocera-sunset/install.sh | sh -s -- uninstall
 ```
 
-This removes SkyDisc with the same cleanup as the Remove button. Files that
-GitHub repo installers added stay.
+This removes SkyDisc with the same cleanup as the Remove button. GitHub
+repo add-ons run their optional uninstall.sh; files stay if a repo has no
+script or if its script fails.
 
 See the [Sunset README](https://github.com/theskysanctum/batocera-sunset#readme) for Sunset's own checks and options.
 
