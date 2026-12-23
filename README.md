@@ -3,7 +3,7 @@
 A `/userdata` overlay for Batocera (x86_64 PC). It adds three things with one installer:
 
 - **Installer**: `install.sh` copies the overlay into `/userdata`, enables and starts the service.
-- **Loader**: a drive scanner service that also mounts a burned CD/DVD by itself, a *SkyDisc* system in EmulationStation, and a launch wrapper that reads a disc's `emu` and `rom` files (or a SkySet's `emu` and ROM file) and starts the game with `batocera-launch`.
+- **Loader**: a drive scanner service that also mounts a burned CD/DVD by itself, a *SkyDisc* system in EmulationStation with its own platform logo, and a launch wrapper that reads a disc's `emu` and `rom` files (or a SkySet's `emu` and ROM file) and starts the game with `batocera-launch`.
 - **Creator**: `skydisc-builder`, a command-line tool that makes loader discs, ISOs, CHD files and Xbox XISO images.
 
 No Batocera image rebuild is needed, and nothing outside `/userdata` is changed.
@@ -49,7 +49,7 @@ This serves the `install.sh` of the `theskysanctum/batocera-skydisc` repository 
    sh /userdata/batocera-skydisc/install.sh
    ```
 
-3. The installer copies the files, enables `skydisc_loader` (in `system.services`) and starts it. It also downloads `extract-xiso` (with a SHA-256 check) and checks for `chdman`. If EmulationStation is idle it is asked to reload its game lists; otherwise restart EmulationStation or reboot.
+3. The installer copies the files, enables `skydisc_loader` (in `system.services`) and starts it. It also downloads `extract-xiso` (with a SHA-256 check), checks for `chdman` and installs the SkyDisc platform logo for EmulationStation's theme. If EmulationStation is idle it is asked to reload its game lists; otherwise restart EmulationStation or reboot so the system, theme and logo load.
 
 Run `install.sh` again to update. To remove everything:
 
@@ -57,7 +57,7 @@ Run `install.sh` again to update. To remove everything:
 sh /userdata/batocera-skydisc/install.sh uninstall
 ```
 
-`uninstall` removes the overlay files and the `.skydisc` entries; it does not touch builder output in your own folders. `--userdata DIR` lets you install into a different or test folder (the service is not registered then).
+`uninstall` removes the overlay files, the `.skydisc` entries and the installed theme logo files; it does not touch builder output in your own folders or a logo you put in a theme yourself. `--userdata DIR` lets you install into a different or test folder (the service is not registered then).
 
 ## What gets installed
 
@@ -74,10 +74,16 @@ sh /userdata/batocera-skydisc/install.sh uninstall
   lib/skydisc_common.py       shared disc rules
   lib/skydisc_optical.py      mounts a burned CD/DVD under /media
   lib/skydisc_iso.py          built-in ISO 9660 + Joliet writer
+  theme/skydisc.svg           SkyDisc platform logo (pixel disc and wordmark, 660x136)
+  theme/skydisc-w.svg         wheel-view copy of the logo
 /userdata/system/services/skydisc_loader
 /userdata/system/configs/emulationstation/es_systems_skydisc.cfg
+/userdata/system/configs/emulationstation/themes/es-theme-carbon/
+                              Carbon theme wrapper with the SkyDisc logo
 /userdata/roms/skydisc/       entry files (.skydisc); SkySets use one subfolder
 ```
+
+EmulationStation reads a system logo only from its active theme. The installer therefore makes a theme wrapper at `/userdata/system/configs/emulationstation/themes/es-theme-carbon/`. It has the same name as Batocera's built-in Carbon theme, so EmulationStation picks it first. The wrapper is only a folder of symlinks to the read-only files in `/usr/share/emulationstation/themes/es-theme-carbon/`; it adds `skydisc.svg` and `skydisc-w.svg` under `art/logos/`, where Carbon looks for system logos. Nothing is written to `/usr/share`, and the wrapper stays after a reboot. If a folder at that path already exists and was not made by SkyDisc, the installer leaves it alone and prints a warning. Other themes already in `/userdata/themes/` get `skydisc.svg` and `skydisc-w.svg` copied into their `art/logos/`, `logos/` or `images/logos/` folder when that folder exists and the file is not already there. Restart EmulationStation or reboot after install so the theme and logo load.
 
 The log is `/var/log/skydisc-loader.log`.
 
@@ -192,6 +198,7 @@ Built and checked on a Linux PC (not on a Batocera device):
 - Creator `xiso` and `xiso-extract` with a stub `extract-xiso`: folder create (`-c`), in-place rewrite (`-r`, old image kept as `.old`), extract (`-x -d`), output paths, `--force` refusal and replace, missing tool, missing source, tool failure and a run that made no output.
 - Creator `burn`: used the bundled `bin/xorriso` path by default and passed `-as cdrecord -v -eject dev=<device> <iso>`; used an override when set; used a `wodim` on `PATH` when the bundled file was missing; no burner, no `--yes` and no drive each stopped with the expected message.
 - `install.sh` install and uninstall against a test `--userdata` folder: files, permissions, executable bits and cleanup were correct; the installed scanner ran. It copied the bundled `xorriso` (mode 755) and its notice. With a local test zip URL it downloaded `extract-xiso`, checked the SHA-256, installed the binary (mode 755) and its license (mode 644); it rejected a bad checksum, warned but still installed when the download failed, reported `chdman` found at the given path, printed the missing-`chdman` warning on a machine without it, and uninstall removed the tools.
+- Theme logo: `skydisc.svg` and `skydisc-w.svg` are well-formed XML with a 660x136 viewBox and only filled `<path>` elements (no text, fonts or external files). With a fake built-in Carbon theme and fake user themes, `install.sh` made the hidden theme wrapper with symlinks to the built-in `theme.xml` and asset folders, added the two logo files under its `art/logos/`, copied the logo into user theme `art/logos/`, `logos/` and `images/logos/` folders, left an existing user `skydisc.svg` unchanged, left a foreign wrapper folder unchanged, and only warned when the built-in theme was missing. Uninstall removed the wrapper and the logo copies it made, and kept the user's own logo.
 - `install.sh` piped (`cat install.sh | sh -s -- --userdata DIR`, and with `bash`): tested against a local HTTP server and live from `https://theskysanctum.com/batocera-skydisc/install.sh` (GitHub Pages; the same file at `https://raw.githubusercontent.com/theskysanctum/batocera-skydisc/main/install.sh` returned HTTP 200). It downloaded the archive from GitHub, unpacked and installed the overlay into a test folder; the installed scanner and builder printed their help; piped uninstall removed the overlay files. A bad URL stopped with exit code 1. Without `--userdata` on a non-Batocera machine it refuses with a clear message.
 
-Not checked, because no Batocera device was available: real boot service start/stop through `batocera-services` and `S99userservices`, EmulationStation showing the custom system and calling the wrapper, real `batocera-launch` and emulator runs, real drives and optical discs, real `chdman` conversions, real burning to a disc, and real Xbox image conversions with `extract-xiso` (the xiso job tests used a stub; the real downloaded binary was only started with `-h`).
+Not checked, because no Batocera device was available: real boot service start/stop through `batocera-services` and `S99userservices`, EmulationStation showing the custom system, theme wrapper and logo and calling the wrapper, real `batocera-launch` and emulator runs, real drives and optical discs, real `chdman` conversions, real burning to a disc, and real Xbox image conversions with `extract-xiso` (the xiso job tests used a stub; the real downloaded binary was only started with `-h`).
