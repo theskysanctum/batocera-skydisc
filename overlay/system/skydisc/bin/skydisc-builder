@@ -13,7 +13,8 @@ Jobs:
   burn           an ISO -> an optical disc (uses the bundled xorriso)
 
 A loader disc holds one folder per platform key, then one folder per game with
-root, emu, rom and the ROM file inside.
+root, emu, rom and the ROM file inside. An optional bios/ folder in the source
+is copied to the disc root with its subfolders.
 """
 
 from __future__ import annotations
@@ -56,6 +57,8 @@ def plan_loader(source: str, platforms: dict[str, str]) -> list[dict[str, str]]:
 
     for entry in top:
         if entry.name.startswith('.') or not entry.is_dir():
+            continue
+        if entry.name == 'bios':
             continue
         key = entry.name
         if key not in platforms:
@@ -101,7 +104,46 @@ def plan_loader(source: str, platforms: dict[str, str]) -> list[dict[str, str]]:
     return discs
 
 
-def write_loader_tree(discs: list[dict[str, str]], target: str) -> int:
+def plan_bios(source: str) -> list[dict[str, str]]:
+    """Read the optional disc-root bios/ folder. Return its files and paths."""
+    root = os.path.join(source, 'bios')
+    if not os.path.lexists(root):
+        return []
+    if os.path.islink(root) or not os.path.isdir(root):
+        raise BuilderError('bios in the source folder must be a normal folder.')
+    files: list[dict[str, str]] = []
+    for base, dirs, names in os.walk(root, followlinks=False):
+        dirs.sort()
+        names.sort()
+        keep = []
+        for name in dirs:
+            path = os.path.join(base, name)
+            if name.startswith('.'):
+                continue
+            if os.path.islink(path):
+                raise BuilderError('%s is a symbolic link; symlinks are not supported.'
+                                   % os.path.relpath(path, source).replace(os.sep, '/'))
+            keep.append(name)
+        dirs[:] = keep
+        for name in names:
+            path = os.path.join(base, name)
+            if name.startswith('.'):
+                continue
+            if os.path.islink(path):
+                raise BuilderError('%s is a symbolic link; symlinks are not supported.'
+                                   % os.path.relpath(path, source).replace(os.sep, '/'))
+            if not os.path.isfile(path):
+                continue
+            relative = os.path.relpath(path, root).replace(os.sep, '/')
+            over = [part for part in relative.split('/') if len(part) > JOLIET_NAME_LIMIT]
+            if over:
+                raise BuilderError('bios/%s is over %d characters in a name.' % (relative, JOLIET_NAME_LIMIT))
+            files.append({'relative': relative, 'source': path})
+    return files
+
+
+def write_loader_tree(discs: list[dict[str, str]], target: str,
+                      bios_files: list[dict[str, str]] | None = None) -> int:
     """Write the loader disc's own shape into target. Return the game count."""
     for disc in discs:
         folder = os.path.join(target, disc['key'], disc['game'])
@@ -110,6 +152,10 @@ def write_loader_tree(discs: list[dict[str, str]], target: str) -> int:
         for name, text in (('root', 'disc\n'), ('emu', disc['key'] + '\n'), ('rom', disc['file'] + '\n')):
             with open(os.path.join(folder, name), 'w', encoding='utf-8', newline='\n') as handle:
                 handle.write(text)
+    for item in bios_files or []:
+        dest = os.path.join(target, 'bios', *item['relative'].split('/'))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(item['source'], dest)
     return len(discs)
 
 
@@ -173,6 +219,7 @@ def _run_tool(command: list[str]) -> None:
 def cmd_loader_folder(args: argparse.Namespace) -> int:
     source = os.path.abspath(args.source)
     discs = plan_loader(source, load_platforms())
+    bios_files = plan_bios(source)
     base = os.path.basename(source.rstrip(os.sep)) or 'disc'
     outdir = _output_dir(args.output, os.path.dirname(source))
     target = os.path.join(outdir, base + '-disc')
@@ -181,14 +228,14 @@ def cmd_loader_folder(args: argparse.Namespace) -> int:
     if os.path.exists(temporary):
         shutil.rmtree(temporary)
     try:
-        write_loader_tree(discs, temporary)
+        write_loader_tree(discs, temporary, bios_files)
         if os.path.exists(target):
             shutil.rmtree(target)
         os.rename(temporary, target)
     except BaseException:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
-    print('Wrote %s (%d game(s)).' % (target, len(discs)))
+    print('Wrote %s (%d game(s), %d BIOS file(s)).' % (target, len(discs), len(bios_files)))
     print('Copy that folder to a USB drive or write it to a disc with any burner.')
     return 0
 
@@ -196,20 +243,22 @@ def cmd_loader_folder(args: argparse.Namespace) -> int:
 def cmd_loader_iso(args: argparse.Namespace) -> int:
     source = os.path.abspath(args.source)
     discs = plan_loader(source, load_platforms())
+    bios_files = plan_bios(source)
     base = os.path.basename(source.rstrip(os.sep)) or 'disc'
     outdir = _output_dir(args.output, os.path.dirname(source))
     output = os.path.join(outdir, base + '.iso')
     _ensure_free_file(output, args.force)
     staging = tempfile.mkdtemp(prefix='skydisc-loader-')
     try:
-        write_loader_tree(discs, staging)
+        write_loader_tree(discs, staging, bios_files)
         label = sanitize_label(args.label or base)
         build_iso(staging, output, label=label)
     except IsoError as exc:
         raise BuilderError(str(exc))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    print('Wrote %s (%d game(s), label %s).' % (output, len(discs), label))
+    print('Wrote %s (%d game(s), %d BIOS file(s), label %s).'
+          % (output, len(discs), len(bios_files), label))
     return 0
 
 
@@ -364,13 +413,15 @@ def build_parser() -> argparse.ArgumentParser:
     jobs = parser.add_subparsers(dest='job', required=True)
 
     job = jobs.add_parser('loader-folder', help='a folder of games -> a loader disc folder')
-    job.add_argument('source', help='folder with one folder per platform key (psx/, megadrive/, ...)')
+    job.add_argument('source', help='folder with one folder per platform key (psx/, megadrive/, ...) '
+                                    'and an optional bios/ folder')
     job.add_argument('-o', '--output', help='output folder (default: next to the source)')
     job.add_argument('--force', action='store_true', help='replace an existing result')
     job.set_defaults(func=cmd_loader_folder)
 
     job = jobs.add_parser('loader-iso', help='a folder of games -> a loader disc ISO')
-    job.add_argument('source', help='folder with one folder per platform key (psx/, megadrive/, ...)')
+    job.add_argument('source', help='folder with one folder per platform key (psx/, megadrive/, ...) '
+                                    'and an optional bios/ folder')
     job.add_argument('-o', '--output', help='output folder (default: next to the source)')
     job.add_argument('--label', help='ISO volume label (default: the source folder name)')
     job.add_argument('--force', action='store_true', help='replace an existing result')
