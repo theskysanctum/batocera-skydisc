@@ -3,7 +3,7 @@
 A `/userdata` overlay for Batocera (x86_64 PC). It adds three things with one installer:
 
 - **Installer**: `install.sh` copies the overlay into `/userdata`, enables and starts the service.
-- **Loader**: a drive scanner service, a *SkyDisc* system in EmulationStation, and a launch wrapper that reads the disc's `emu` and `rom` files and starts the game with `batocera-launch`.
+- **Loader**: a drive scanner service that also mounts a burned CD/DVD by itself, a *SkyDisc* system in EmulationStation, and a launch wrapper that reads the disc's `emu` and `rom` files and starts the game with `batocera-launch`.
 - **Creator**: `skydisc-builder`, a command-line tool that makes loader discs, ISOs and CHD files.
 
 No Batocera image rebuild is needed, and nothing outside `/userdata` is changed.
@@ -13,7 +13,8 @@ No Batocera image rebuild is needed, and nothing outside `/userdata` is changed.
 - Batocera x86_64 PC with `/usr/bin/batocera-launch` (current Batocera releases; check with `ls -l /usr/bin/batocera-launch`). Older images that only have `emulatorlauncher.py` do not have this command.
 - Python 3 (Batocera has it at `/usr/bin/python3`).
 - `chdman` for the CHD jobs (Batocera ships it at `/usr/bin/chdman` or `/usr/bin/mame/chdman`).
-- An optical drive and a burning tool only for the `burn` job (stock Batocera ships no burning tool).
+- An optical drive for burned CD/DVD loader discs, or for the `burn` job.
+- A burning tool only for the `burn` job (stock Batocera ships no burning tool).
 - Root SSH access (`ssh root@batocera`).
 
 This overlay was written against the Batocera source tree from December 2026. It has **not been run on a real Batocera machine yet**; see *What was checked* at the end.
@@ -67,6 +68,7 @@ sh /userdata/batocera-skydisc/install.sh uninstall
   bin/skydisc-launch          EmulationStation launch wrapper
   bin/skydisc-builder         creator (command line)
   lib/skydisc_common.py       shared disc rules
+  lib/skydisc_optical.py      mounts a burned CD/DVD under /media
   lib/skydisc_iso.py          built-in ISO 9660 + Joliet writer
 /userdata/system/services/skydisc_loader
 /userdata/system/configs/emulationstation/es_systems_skydisc.cfg
@@ -78,6 +80,7 @@ The log is `/var/log/skydisc-loader.log`.
 ## How the loader works
 
 - `skydisc_loader` runs `skydisc-scan --daemon`. Every 5 seconds it makes a cheap check of mounted drives under `/media` (a drive added or removed, or a `root` marker appearing at a drive root). On a change, on service start and on service stop it does a full scan.
+- Optical discs: Batocera mounts USB, SD and NVMe drives by itself, but not optical drives. On each check the scanner looks at `/dev/sr*`. When a drive holds a disc with an ISO 9660 or UDF filesystem, the scanner mounts it read-only at `/media/skydisc-sr0` (one folder per drive). The disc then scans like any other drive, so a burned loader CD/DVD shows its games without a manual mount. The scanner unmounts it when the disc is removed and on service stop. `uninstall` also releases a leftover mount.
 - A full scan reads every mounted drive up to 4 folders deep (at most 2000 folders), and finds folders that hold the three marker files `root`, `emu` and `rom`. A disc can sit at the root of the drive, in a folder, or in a nested collection.
 - `emu` holds one platform key. It is mapped to a Batocera system with `platforms.json` (192 keys; for example `psx` -> `psx`, `megadrive` -> `megadrive`, `amigaocsecs` -> `amiga500`). The keys `teknoparrot`, `switch` and `voxatron` have no Batocera system and are skipped. A disc with an unknown key, a missing ROM file or a `rom` path outside its folder is skipped; the reason is written to the log.
 - Each valid disc becomes one entry file `/userdata/roms/skydisc/<Game Name>.skydisc`. Two discs with the same folder name get a qualifier with their collection or drive name. EmulationStation lists the entries under **SkyDisc**, which appears once at least one entry exists.
@@ -152,6 +155,7 @@ Built and checked on a Linux PC (not on a Batocera device):
 - Python files compile; the service script and `install.sh` pass `bash -n`; the ES config file is well-formed XML.
 - Scanner `--once`: valid discs at different depths, a disc at a drive root, duplicate names, an unsupported platform key and a missing ROM file. Entries, qualifiers and log lines were correct, and a removed disc's entry was removed.
 - Scanner `--daemon`: a new entry appeared after a marker change at a drive root; on SIGTERM the daemon removed its entries and logged the stop.
+- Optical mount with stub `blkid`, `mount` and `umount` commands and a fake mount table (a temp folder stood in for `/media`): an `iso9660` disc and a `udf` disc were mounted read-only at `skydisc-sr0` and `skydisc-sr1` in that folder. A drive with no disc, a drive with a non-optical filesystem and a drive mounted by hand were left alone. A failed mount was logged once. An ejected disc, a removed drive and service stop unmounted the folder. A `--once` scan found the games on a mounted optical disc and wrote the entry, and a removed disc removed the entry. The daemon mounted a disc inserted while it was running, and removed the entry after an eject.
 - Wrapper with a stub launcher: it passed the expected `-system psx -rom <disc>/<rom file>` arguments and the ES arguments through, and rejected a `rom` value pointing outside the disc folder.
 - Creator `loader-folder` and `loader-iso`: folder layout, marker contents and ROM bytes were checked; the ISO was read back with the independent `pycdlib` library (Joliet names, Unicode names, empty file, multi-sector file, loader layout) and all contents matched.
 - Creator `iso` on a folder with nested folders, spaces, Unicode and an empty file: all files read back correctly with `pycdlib`.
