@@ -25,6 +25,7 @@ from skydisc_common import (  # noqa: E402
     log,
     read_entry,
     resolve_disc,
+    resolve_set_game,
 )
 
 
@@ -59,7 +60,11 @@ def main() -> int:
 
     disc_folder = entry['disc']
     try:
-        disc = resolve_disc(disc_folder, load_platforms())
+        platforms = load_platforms()
+        if 'rom' in entry:
+            disc = resolve_set_game(disc_folder, entry['rom'], platforms)
+        else:
+            disc = resolve_disc(disc_folder, platforms)
     except DiscError as exc:
         fail('%s: %s' % (disc_folder, exc))
 
