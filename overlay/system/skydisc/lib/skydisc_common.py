@@ -12,7 +12,8 @@ directly in it is a game for that platform. EmulationStation shows those
 games inside a folder named after the SkySet folder.
 
 A drive is read whole: a disc or a SkySet can sit at the mount root or inside
-folders. The scanner checks the drives mounted under /media, and
+folders. A bios/ folder at the mount root holds shared BIOS files for the
+drives. The scanner checks the drives mounted under /media, and
 batocera-launch starts the game.
 """
 
@@ -146,6 +147,7 @@ class Disc:
     name: str
     collection: str = ''
     skyset: str = ''
+    root: str = ''
 
 
 def _folder_key(folder: str, platforms: dict[str, str]) -> str:
@@ -160,7 +162,8 @@ def _folder_key(folder: str, platforms: dict[str, str]) -> str:
     return key
 
 
-def resolve_disc(folder: str, platforms: dict[str, str], collection: str = '') -> Disc:
+def resolve_disc(folder: str, platforms: dict[str, str], collection: str = '',
+                 root: str = '') -> Disc:
     """Read and check one disc folder. Raise DiscError with a clear reason."""
     folder = os.path.realpath(os.path.abspath(folder))
     if not os.path.isdir(folder):
@@ -187,10 +190,11 @@ def resolve_disc(folder: str, platforms: dict[str, str], collection: str = '') -
 
     name = os.path.basename(folder) or 'disc'
     return Disc(folder=folder, key=key, system=system, rom=rom, rom_path=rom_path, name=name,
-                collection=collection)
+                collection=collection, root=root)
 
 
-def resolve_set_game(folder: str, rom_name: str, platforms: dict[str, str], collection: str = '') -> Disc:
+def resolve_set_game(folder: str, rom_name: str, platforms: dict[str, str], collection: str = '',
+                     root: str = '') -> Disc:
     """Check one ROM file in a SkySet folder and return its game record."""
     folder = os.path.realpath(os.path.abspath(folder))
     if not os.path.isdir(folder):
@@ -213,11 +217,12 @@ def resolve_set_game(folder: str, rom_name: str, platforms: dict[str, str], coll
 
     name = os.path.splitext(rom_name)[0] or rom_name
     return Disc(folder=folder, key=key, system=platforms[key], rom=rom_name, rom_path=rom_path,
-                name=name, collection=collection, skyset=os.path.basename(folder) or 'SkySet')
+                name=name, collection=collection, skyset=os.path.basename(folder) or 'SkySet',
+                root=root)
 
 
-def resolve_skyset(folder: str, platforms: dict[str, str],
-                   collection: str = '') -> tuple[list[Disc], list[str]]:
+def resolve_skyset(folder: str, platforms: dict[str, str], collection: str = '',
+                   root: str = '') -> tuple[list[Disc], list[str]]:
     """Read a SkySet folder (root + emu, no rom marker) into game records.
 
     Return (games, problem lines). Raise DiscError when the folder itself is
@@ -270,7 +275,8 @@ def resolve_skyset(folder: str, platforms: dict[str, str],
             problems.append('%s points outside the SkySet folder.' % entry.name)
             continue
         games.append(Disc(folder=folder, key=key, system=system, rom=entry.name,
-                          rom_path=rom_path, name=stem, collection=collection, skyset=set_name))
+                          rom_path=rom_path, name=stem, collection=collection, skyset=set_name,
+                          root=root))
 
     if not games:
         raise DiscError('The SkySet has no ROM files.')
@@ -323,15 +329,16 @@ def scan_media(platforms: dict[str, str] | None = None) -> tuple[list[Disc], lis
     discs: list[Disc] = []
     errors: list[str] = []
     for mount in find_media_roots():
+        root = os.path.realpath(mount)
         for folder in iter_disc_folders(mount):
             relative = os.path.relpath(folder, mount)
             parent = '' if relative == '.' else os.path.dirname(relative)
             collection = '' if parent in ('', '.') else parent.replace(os.sep, ' / ')
             try:
                 if os.path.exists(os.path.join(folder, ROM_FILE)):
-                    discs.append(resolve_disc(folder, platforms, collection=collection))
+                    discs.append(resolve_disc(folder, platforms, collection=collection, root=root))
                     continue
-                games, problems = resolve_skyset(folder, platforms, collection=collection)
+                games, problems = resolve_skyset(folder, platforms, collection=collection, root=root)
             except DiscError as exc:
                 errors.append('%s: %s' % (folder, exc))
                 continue
@@ -348,4 +355,6 @@ def read_entry(path: str) -> dict:
         raise ValueError('not a SkyDisc disc entry')
     if 'rom' in data and (not isinstance(data['rom'], str) or not data['rom']):
         raise ValueError('not a SkyDisc SkySet entry')
+    if 'root' in data and (not isinstance(data['root'], str) or not data['root']):
+        raise ValueError('not a SkyDisc disc entry')
     return data
