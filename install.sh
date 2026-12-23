@@ -164,6 +164,7 @@ install_overlay() {
               "$USERDATA/system/skydisc/bin/skydisc-launch" \
               "$USERDATA/system/skydisc/bin/skydisc-builder" || exit 1
     chmod 644 "$USERDATA/system/skydisc/lib/skydisc_common.py" \
+              "$USERDATA/system/skydisc/lib/skydisc_optical.py" \
               "$USERDATA/system/skydisc/lib/skydisc_iso.py" \
               "$USERDATA/system/skydisc/platforms.json" || exit 1
 
@@ -203,6 +204,14 @@ uninstall_overlay() {
         /usr/bin/batocera-services stop "$SERVICE" >/dev/null 2>&1 || true
         /usr/bin/batocera-services disable "$SERVICE" >/dev/null 2>&1 || true
     fi
+
+    # Release an optical disc mount left by the scanner.
+    for mount_point in /media/skydisc-sr*; do
+        if [ -d "$mount_point" ]; then
+            umount "$mount_point" 2>/dev/null || umount -l "$mount_point" 2>/dev/null || true
+            rmdir "$mount_point" 2>/dev/null || true
+        fi
+    done
 
     rm -f "$USERDATA/system/services/skydisc_loader"
     rm -f "$USERDATA/system/configs/emulationstation/es_systems_skydisc.cfg"
