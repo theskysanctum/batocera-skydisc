@@ -3,7 +3,7 @@
 A `/userdata` overlay for Batocera (x86_64 PC). It adds three things with one installer:
 
 - **Installer**: `install.sh` copies the overlay into `/userdata`, enables and starts the service.
-- **Loader**: a drive scanner service that also mounts a burned CD/DVD by itself, a *SkyDisc* system in EmulationStation, and a launch wrapper that reads the disc's `emu` and `rom` files and starts the game with `batocera-launch`.
+- **Loader**: a drive scanner service that also mounts a burned CD/DVD by itself, a *SkyDisc* system in EmulationStation, and a launch wrapper that reads a disc's `emu` and `rom` files (or a SkySet's `emu` and ROM file) and starts the game with `batocera-launch`.
 - **Creator**: `skydisc-builder`, a command-line tool that makes loader discs, ISOs, CHD files and Xbox XISO images.
 
 No Batocera image rebuild is needed, and nothing outside `/userdata` is changed.
@@ -76,7 +76,7 @@ sh /userdata/batocera-skydisc/install.sh uninstall
   lib/skydisc_iso.py          built-in ISO 9660 + Joliet writer
 /userdata/system/services/skydisc_loader
 /userdata/system/configs/emulationstation/es_systems_skydisc.cfg
-/userdata/roms/skydisc/       entry files (.skydisc)
+/userdata/roms/skydisc/       entry files (.skydisc); SkySets use one subfolder
 ```
 
 The log is `/var/log/skydisc-loader.log`.
@@ -85,13 +85,24 @@ The log is `/var/log/skydisc-loader.log`.
 
 - `skydisc_loader` runs `skydisc-scan --daemon`. Every 5 seconds it makes a cheap check of mounted drives under `/media` (a drive added or removed, or a `root` marker appearing at a drive root). On a change, on service start and on service stop it does a full scan.
 - Optical discs: Batocera mounts USB, SD and NVMe drives by itself, but not optical drives. On each check the scanner looks at `/dev/sr*`. When a drive holds a disc with an ISO 9660 or UDF filesystem, the scanner mounts it read-only at `/media/skydisc-sr0` (one folder per drive). The disc then scans like any other drive, so a burned loader CD/DVD shows its games without a manual mount. The scanner unmounts it when the disc is removed and on service stop. `uninstall` also releases a leftover mount.
-- A full scan reads every mounted drive up to 4 folders deep (at most 2000 folders), and finds folders that hold the three marker files `root`, `emu` and `rom`. A disc can sit at the root of the drive, in a folder, or in a nested collection.
-- `emu` holds one platform key. It is mapped to a Batocera system with `platforms.json` (192 keys; for example `psx` -> `psx`, `megadrive` -> `megadrive`, `amigaocsecs` -> `amiga500`). The keys `teknoparrot`, `switch` and `voxatron` have no Batocera system and are skipped. A disc with an unknown key, a missing ROM file or a `rom` path outside its folder is skipped; the reason is written to the log.
-- Each valid disc becomes one entry file `/userdata/roms/skydisc/<Game Name>.skydisc`. Two discs with the same folder name get a qualifier with their collection or drive name. EmulationStation lists the entries under **SkyDisc**, which appears once at least one entry exists.
-- When you start a game, the wrapper `skydisc-launch` reads the entry, then the disc's `emu` and `rom` files, and runs:
+- A full scan reads every mounted drive up to 4 folders deep (at most 2000 folders), and finds folders that hold the `root` marker. A folder with `root`, `emu` and `rom` is one game. A folder with `root` and `emu` and no `rom` marker is a **SkySet** (see below). A disc or SkySet can sit at the root of the drive, in a folder, or in a nested collection.
+- `emu` holds one platform key. It is mapped to a Batocera system with `platforms.json` (192 keys; for example `psx` -> `psx`, `megadrive` -> `megadrive`, `amigaocsecs` -> `amiga500`). The keys `teknoparrot`, `switch` and `voxatron` have no Batocera system and are skipped. A disc or SkySet with an unknown key, a missing ROM file or a `rom` path outside its folder is skipped; the reason is written to the log.
+- A **SkySet** folder holds one platform's games directly in the folder:
 
   ```
-  /usr/bin/batocera-launch <your ES arguments> -system <batocera system> -rom <disc folder>/<rom file>
+  My Favorites/
+    root
+    emu       one line: psx
+    Alpha.chd
+    Beta.chd
+  ```
+
+  Every ROM file in a SkySet is one game. Two files with the same name before the extension count as one game: a `.cue` wins over `.bin` track files; for other pairs the first file is kept and a warning goes to the log. A SkySet with no ROM files is skipped with a log line.
+- Each valid disc becomes one entry file `/userdata/roms/skydisc/<Game Name>.skydisc`. Each SkySet game becomes `/userdata/roms/skydisc/<SkySet folder>/<Game Name>.skydisc`, so EmulationStation shows a folder named after the SkySet folder; open it and pick a game. Two discs or SkySets with the same folder name get a qualifier with their collection or drive name. EmulationStation lists the entries under **SkyDisc**, which appears once at least one entry exists.
+- When you start a game, the wrapper `skydisc-launch` reads the entry, then the disc's `emu` and `rom` files (or, in a SkySet, the folder's `emu` and the entry's ROM file), and runs:
+
+  ```
+  /usr/bin/batocera-launch <your ES arguments> -system <batocera system> -rom <disc or SkySet folder>/<rom file>
   ```
 
   EmulationStation's own arguments (`-p1index`, `-gameinfoxml`, `-systemname`, ...) are passed through. Emulators, cores and per-system settings therefore work as usual in Batocera (for example `psx.emulator=...` in `batocera.conf`). What can run depends on the emulator's support for the disc's ROM file (CHD, CUE/BIN, ISO, ...).
@@ -149,7 +160,7 @@ Loader jobs follow these rules:
 - Source folders must be platform keys that Batocera can run.
 - One ROM per game, and game name and file name each at most 64 characters (the Joliet limit).
 - Each game is written as `<key>/<game>/root`, `emu`, `rom` and the ROM file; `root` contains `disc`, `emu` contains the key, `rom` contains the file name.
-- Loader jobs write to `<source folder name>-disc/` or `<source folder name>.iso` in the output folder.
+- Loader jobs write to `<source folder name>-disc/` or `<source folder name>.iso` in the output folder. They still make one game per folder. A hand-made disc can use a SkySet folder instead; see *How the loader works*.
 
 XISO jobs use `extract-xiso`:
 
@@ -169,10 +180,10 @@ Limits of the creator on Batocera:
 Built and checked on a Linux PC (not on a Batocera device):
 
 - Python files compile; the service script and `install.sh` pass `bash -n`; the ES config file is well-formed XML.
-- Scanner `--once`: valid discs at different depths, a disc at a drive root, duplicate names, an unsupported platform key and a missing ROM file. Entries, qualifiers and log lines were correct, and a removed disc's entry was removed.
+- Scanner `--once`: valid discs at different depths, a disc at a drive root, duplicate names, an unsupported platform key and a missing ROM file. Entries, qualifiers and log lines were correct, and a removed disc's entry was removed. A SkySet with two ROM files made a folder with two entries; removing one ROM removed one entry; eject removed the folder. An empty SkySet and two files with the same game name were logged as problems, and a `.cue` with a `.bin` track file became one `.cue` game.
 - Scanner `--daemon`: a new entry appeared after a marker change at a drive root; on SIGTERM the daemon removed its entries and logged the stop.
 - Optical mount with stub `blkid`, `mount` and `umount` commands and a fake mount table (a temp folder stood in for `/media`): an `iso9660` disc and a `udf` disc were mounted read-only at `skydisc-sr0` and `skydisc-sr1` in that folder. A drive with no disc, a drive with a non-optical filesystem and a drive mounted by hand were left alone. A failed mount was logged once. An ejected disc, a removed drive and service stop unmounted the folder. A `--once` scan found the games on a mounted optical disc and wrote the entry, and a removed disc removed the entry. The daemon mounted a disc inserted while it was running, and removed the entry after an eject.
-- Wrapper with a stub launcher: it passed the expected `-system psx -rom <disc>/<rom file>` arguments and the ES arguments through, and rejected a `rom` value pointing outside the disc folder.
+- Wrapper with a stub launcher: it passed the expected `-system psx -rom <disc>/<rom file>` arguments and the ES arguments through, and rejected a `rom` value pointing outside the disc folder. A SkySet game entry used the SkySet `emu` system and ROM path, and a tampered `rom` value outside the SkySet folder was rejected.
 - Creator `loader-folder` and `loader-iso`: folder layout, marker contents and ROM bytes were checked; the ISO was read back with the independent `pycdlib` library (Joliet names, Unicode names, empty file, multi-sector file, loader layout) and all contents matched.
 - Creator `iso` on a folder with nested folders, spaces, Unicode and an empty file: all files read back correctly with `pycdlib`.
 - Creator `chd`, `chd-to-iso`, `chd-to-cue` with a stub `chdman`: the correct modes (`createcd`, `createdvd`, `extractdvd`, `extractcd`) and arguments were passed.
