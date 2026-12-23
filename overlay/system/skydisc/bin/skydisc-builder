@@ -8,7 +8,9 @@ Jobs:
   chd            an ISO, CUE or GDI -> a CHD (uses Batocera's chdman)
   chd-to-iso     a DVD CHD -> an ISO
   chd-to-cue     a CD CHD -> a CUE and its BIN track(s)
-  burn           an ISO -> an optical disc (needs xorriso, growisofs, wodim or cdrecord)
+  xiso           an Xbox folder or full disc ISO -> an Xbox ISO (XISO, uses extract-xiso)
+  xiso-extract   an Xbox ISO (XISO) -> a folder
+  burn           an ISO -> an optical disc (uses the bundled xorriso)
 
 A loader disc holds one folder per platform key, then one folder per game with
 root, emu, rom and the ROM file inside.
@@ -29,6 +31,7 @@ from skydisc_common import load_platforms  # noqa: E402
 from skydisc_iso import IsoError, build_iso, sanitize_label  # noqa: E402
 
 JOLIET_NAME_LIMIT = 64
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class BuilderError(Exception):
@@ -143,6 +146,18 @@ def _find_chdman() -> str:
     if found:
         return found
     raise BuilderError('chdman was not found. Batocera ships it at /usr/bin/chdman (MAME package).')
+
+
+def _find_extract_xiso() -> str:
+    candidates = [os.environ.get('SKYDISC_EXTRACT_XISO', ''), os.path.join(APP_DIR, 'bin', 'extract-xiso')]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    found = shutil.which('extract-xiso')
+    if found:
+        return found
+    raise BuilderError('extract-xiso was not found. Run install.sh again to download it into '
+                       '/userdata/system/skydisc/bin/.')
 
 
 def _run_tool(command: list[str]) -> None:
@@ -266,6 +281,68 @@ def cmd_chd_to_cue(args: argparse.Namespace) -> int:
     return _cmd_chd_extract(args, 'cd')
 
 
+def cmd_xiso(args: argparse.Namespace) -> int:
+    """Make an Xbox ISO (XISO): create one from a folder, or rewrite a full disc image."""
+    source = os.path.abspath(args.source)
+    tool = _find_extract_xiso()
+    if os.path.isdir(source):
+        base = os.path.basename(source.rstrip(os.sep)) or 'disc'
+        outdir = _output_dir(args.output, os.path.dirname(source))
+        output = os.path.join(outdir, base + '.iso')
+        _ensure_free_file(output, args.force)
+        _run_tool([tool, '-c', source, output])
+        if not os.path.isfile(output):
+            raise BuilderError('extract-xiso finished but %s was not made.' % output)
+        print('Wrote %s.' % output)
+        return 0
+    if os.path.isfile(source):
+        if args.output:
+            raise BuilderError('An Xbox disc image is rewritten in place. Do not use -o with an image; '
+                               'the old image is kept as <name>.old.')
+        _run_tool([tool, '-r', source])
+        print('Rewrote %s as an optimized Xbox ISO (XISO). The old image is kept as %s.old.' % (source, source))
+        return 0
+    raise BuilderError('That folder or Xbox disc image is not there.')
+
+
+def cmd_xiso_extract(args: argparse.Namespace) -> int:
+    image = os.path.abspath(args.image)
+    if not os.path.isfile(image):
+        raise BuilderError('That Xbox disc image is not there.')
+    tool = _find_extract_xiso()
+    base = os.path.splitext(os.path.basename(image))[0] or 'xiso'
+    outdir = _output_dir(args.output, os.path.dirname(image))
+    target = os.path.join(outdir, base)
+    _ensure_free_folder(target, args.force)
+    _run_tool([tool, '-x', '-d', target, image])
+    if not os.path.isdir(target):
+        raise BuilderError('extract-xiso finished but %s was not made.' % target)
+    print('Wrote the files from %s into %s.' % (image, target))
+    return 0
+
+
+def _burner_command(device: str, image: str) -> list[str]:
+    """The command that writes image to device. The bundled xorriso comes first."""
+    override = os.environ.get('SKYDISC_XORRISO', '')
+    candidates = [override] if override else []
+    candidates.append(os.path.join(APP_DIR, 'bin', 'xorriso'))
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return [candidate, '-as', 'cdrecord', '-v', '-eject', 'dev=' + device, image]
+    tools = [
+        ('growisofs', lambda path: [path, '-dvd-compat', '-Z', '%s=%s' % (device, image)]),
+        ('xorriso', lambda path: [path, '-as', 'cdrecord', '-v', '-eject', 'dev=' + device, image]),
+        ('wodim', lambda path: [path, '-v', 'dev=' + device, image]),
+        ('cdrecord', lambda path: [path, '-v', 'dev=' + device, image]),
+    ]
+    for name, builder in tools:
+        found = shutil.which(name)
+        if found:
+            return builder(found)
+    raise BuilderError('No burning tool was found. The SkyDisc overlay includes bin/xorriso; '
+                       'run install.sh again, or install growisofs, xorriso, wodim or cdrecord.')
+
+
 def cmd_burn(args: argparse.Namespace) -> int:
     image = os.path.abspath(args.image)
     if not os.path.isfile(image):
@@ -275,26 +352,15 @@ def cmd_burn(args: argparse.Namespace) -> int:
     device = args.device
     if not os.path.exists(device):
         raise BuilderError('No drive at %s. Use --device /dev/sr0 (or the right one).' % device)
-    tools = [
-        ('growisofs', lambda: ['growisofs', '-dvd-compat', '-Z', '%s=%s' % (device, image)]),
-        ('xorriso', lambda: ['xorriso', '-as', 'cdrecord', '-v', '-eject', 'dev=' + device, image]),
-        ('wodim', lambda: ['wodim', '-v', 'dev=' + device, image]),
-        ('cdrecord', lambda: ['cdrecord', '-v', 'dev=' + device, image]),
-    ]
-    for name, builder in tools:
-        if shutil.which(name):
-            _run_tool(builder())
-            print('Burn finished on %s.' % device)
-            return 0
-    raise BuilderError('No burning tool was found (growisofs, xorriso, wodim or cdrecord). '
-                       'Batocera does not ship one. Write the ISO on another PC, or install a burning '
-                       'tool and run this job again.')
+    _run_tool(_burner_command(device, image))
+    print('Burn finished on %s.' % device)
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog='skydisc-builder',
-        description='Create SkyDisc loader discs, ISO images and CHD files on Batocera.')
+        description='Create SkyDisc loader discs, ISO images, CHD files and Xbox XISO images on Batocera.')
     jobs = parser.add_subparsers(dest='job', required=True)
 
     job = jobs.add_parser('loader-folder', help='a folder of games -> a loader disc folder')
@@ -334,6 +400,18 @@ def build_parser() -> argparse.ArgumentParser:
     job.add_argument('-o', '--output', help='output folder (default: next to the CHD)')
     job.add_argument('--force', action='store_true', help='replace an existing result')
     job.set_defaults(func=cmd_chd_to_cue)
+
+    job = jobs.add_parser('xiso', help='an Xbox folder or full disc ISO -> an Xbox ISO (XISO)')
+    job.add_argument('source', help='folder with the game files, or a full Xbox disc image (.iso)')
+    job.add_argument('-o', '--output', help='output folder for a folder source (default: next to the source)')
+    job.add_argument('--force', action='store_true', help='replace an existing result')
+    job.set_defaults(func=cmd_xiso)
+
+    job = jobs.add_parser('xiso-extract', help='an Xbox ISO (XISO) -> a folder')
+    job.add_argument('image', help='the .iso file')
+    job.add_argument('-o', '--output', help='output parent folder (default: next to the image)')
+    job.add_argument('--force', action='store_true', help='replace an existing result')
+    job.set_defaults(func=cmd_xiso_extract)
 
     job = jobs.add_parser('burn', help='write an ISO to the optical drive')
     job.add_argument('image', help='the .iso file')
