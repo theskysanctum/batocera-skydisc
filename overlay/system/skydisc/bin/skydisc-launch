@@ -6,27 +6,33 @@ EmulationStation runs this for a .skydisc entry:
   skydisc-launch %CONTROLLERSCONFIG% -system %SYSTEM% -rom %ROM% -gameinfoxml %GAMEINFOXML% -systemname %SYSTEMNAME%
 
 The wrapper reads the entry file, then reads the disc's own emu and rom files
-at launch time, maps the SkyDisc platform key to a Batocera system name, and
-replaces itself with batocera-launch for that system and the ROM path on the
-disc. Controller and game info arguments from EmulationStation are kept.
+at launch time, maps the SkyDisc platform key to a Batocera system name, copies
+missing BIOS files from the disc root bios/ folder into /userdata/bios, and runs
+batocera-launch for that system and the ROM path on the disc. Controller and
+game info arguments from EmulationStation are kept. After the game exits, only
+the BIOS files that SkyDisc copied are removed.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+import signal
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lib'))
 
 from skydisc_common import (  # noqa: E402
     DiscError,
+    find_media_roots,
     load_platforms,
     log,
     read_entry,
     resolve_disc,
     resolve_set_game,
 )
+from skydisc_bios import cleanup_bios, cleanup_saved, copy_bios_files  # noqa: E402
 
 
 def fail(message: str) -> None:
@@ -43,6 +49,55 @@ def option_index(argv: list[str], name: str) -> int | None:
     if index + 1 >= len(argv):
         return None
     return index
+
+
+def _inside(root: str, path: str) -> bool:
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:
+        return False
+
+
+def disc_root_for(folder: str, recorded: str = '') -> str:
+    """The drive root of a disc folder (where bios/ can sit)."""
+    folder = os.path.realpath(folder)
+    if recorded:
+        root = os.path.realpath(os.path.abspath(recorded))
+        if _inside(root, folder):
+            return root
+    best = ''
+    for mount in find_media_roots():
+        root = os.path.realpath(mount)
+        if _inside(root, folder) and len(root) > len(best):
+            best = root
+    return best or folder
+
+
+def run_launcher(launcher: str, args: list[str]) -> int:
+    """Run batocera-launch as a child and return its exit code."""
+    try:
+        child = subprocess.Popen([launcher] + args)
+    except OSError as exc:
+        log('launch failed: cannot start %s: %s' % (launcher, exc))
+        sys.stderr.write('skydisc-launch: cannot start %s: %s\n' % (launcher, exc))
+        return 1
+
+    def forward(signum, _frame):
+        if child.poll() is None:
+            try:
+                child.send_signal(signum)
+            except OSError:
+                pass
+
+    try:
+        signal.signal(signal.SIGTERM, forward)
+        signal.signal(signal.SIGINT, forward)
+    except (ValueError, OSError):
+        pass
+    code = child.wait()
+    if code < 0:
+        code = 128 - code
+    return code
 
 
 def main() -> int:
@@ -87,11 +142,18 @@ def main() -> int:
         launcher = found
 
     log('launch: entry=%s key=%s -> system=%s rom=%s' % (entry_path, disc.key, disc.system, disc.rom_path))
+
+    bios_state = None
     try:
-        os.execv(launcher, [launcher] + args)
-    except OSError as exc:
-        fail('cannot start %s: %s' % (launcher, exc))
-    return 0
+        cleanup_saved()
+        root = disc_root_for(disc.folder, entry.get('root', ''))
+        bios_state = copy_bios_files(disc.system, root)
+    except Exception as exc:  # A BIOS problem must not stop the game.
+        log('bios: skipped: %s' % exc)
+    try:
+        return run_launcher(launcher, args)
+    finally:
+        cleanup_bios(bios_state)
 
 
 if __name__ == '__main__':
