@@ -3,8 +3,10 @@
 
 Finds SkyDisc discs on mounted drives under /media and keeps one small
 .skydisc entry file per valid disc in /userdata/roms/skydisc. EmulationStation
-lists those entries as games in the SkyDisc system. The launch
-wrapper reads the real emu and rom files from the disc at start time.
+lists those entries as games in the SkyDisc system. A folder with root and emu
+but no rom marker is a SkySet: its ROM files become game entries inside a
+folder named after the SkySet folder. The launch wrapper reads the real emu
+and rom files (or the SkySet emu and ROM file) at start time.
 
 Batocera does not auto-mount optical drives, so this scanner mounts a burned
 CD/DVD with a filesystem read-only under /media while it is in the drive, and
@@ -51,6 +53,19 @@ def _safe_name(name: str) -> str:
     return cleaned[:180] or 'disc'
 
 
+def _clip_bytes(text: str, limit: int) -> str:
+    encoded = text.encode('utf-8')
+    if len(encoded) <= limit:
+        return text
+    encoded = encoded[:limit]
+    while encoded:
+        try:
+            return encoded.decode('utf-8')
+        except UnicodeDecodeError:
+            encoded = encoded[:-1]
+    return ''
+
+
 def _filename_for(name: str) -> str:
     candidate = _safe_name(name)
     while len((candidate + ENTRY_SUFFIX).encode('utf-8')) > 255:
@@ -58,30 +73,104 @@ def _filename_for(name: str) -> str:
     return candidate + ENTRY_SUFFIX
 
 
-def build_entries(discs) -> dict[str, str]:
-    """Map entry filename -> entry JSON for every valid disc."""
-    ordered = sorted(discs, key=lambda disc: disc.folder)
-    bases = [_safe_name(disc.name) for disc in ordered]
-    counts = Counter(base.lower() for base in bases)
+def _folder_for(name: str, suffix: str = '') -> str:
+    room = 255 - len(suffix.encode('utf-8'))
+    return _clip_bytes(name, room) + suffix
 
+
+def build_entries(discs) -> dict[str, str]:
+    """Map entry path -> entry JSON for every valid disc and SkySet game."""
+    ordered = sorted(discs, key=lambda disc: (disc.folder, disc.rom.casefold(), disc.rom))
     entries: dict[str, str] = {}
-    used: set[str] = set()
-    for disc, base in zip(ordered, bases):
+
+    flat_counts = Counter(_safe_name(disc.name).casefold() for disc in ordered if not disc.skyset)
+    used_flat: set[str] = set()
+    for disc in ordered:
+        if disc.skyset:
+            continue
+        base = _safe_name(disc.name)
         candidate = base
-        if counts[base.lower()] > 1:
+        if flat_counts[base.casefold()] > 1:
             qualifier = disc.collection.replace(' / ', ' ')
             if not qualifier:
                 qualifier = os.path.basename(os.path.dirname(disc.folder)) or 'disc'
             candidate = '%s (%s)' % (base, qualifier)
         filename = _filename_for(candidate)
         number = 2
-        while filename.lower() in used:
+        while filename.casefold() in used_flat:
             filename = _filename_for('%s (%d)' % (candidate, number))
             number += 1
-        used.add(filename.lower())
+        used_flat.add(filename.casefold())
         body = json.dumps({'skydisc_disc': 1, 'disc': disc.folder}, ensure_ascii=False) + '\n'
         entries[filename] = body
+
+    raw_set_names: dict[str, str] = {}
+    set_collections: dict[str, str] = {}
+    for disc in ordered:
+        if not disc.skyset:
+            continue
+        raw_set_names.setdefault(disc.folder, disc.skyset)
+        set_collections.setdefault(disc.folder, disc.collection)
+
+    set_bases = {folder: _safe_name(raw) for folder, raw in raw_set_names.items()}
+    set_counts = Counter(base.casefold() for base in set_bases.values())
+    used_folders: set[str] = set()
+    folder_names: dict[str, str] = {}
+    for folder in sorted(raw_set_names):
+        base = set_bases[folder]
+        candidate = base
+        if set_counts[base.casefold()] > 1:
+            qualifier = set_collections[folder].replace(' / ', ' ')
+            if not qualifier:
+                qualifier = os.path.basename(os.path.dirname(folder)) or 'disc'
+            candidate = '%s (%s)' % (base, qualifier)
+        folder_name = _folder_for(candidate)
+        number = 2
+        while folder_name.casefold() in used_folders:
+            folder_name = _folder_for(candidate, ' (%d)' % number)
+            number += 1
+        used_folders.add(folder_name.casefold())
+        folder_names[folder] = folder_name
+
+    used_games: dict[str, set[str]] = {}
+    for disc in ordered:
+        if not disc.skyset:
+            continue
+        folder_name = folder_names[disc.folder]
+        used = used_games.setdefault(disc.folder, set())
+        base = _safe_name(disc.name)
+        filename = _filename_for(base)
+        number = 2
+        while filename.casefold() in used:
+            filename = _filename_for('%s (%d)' % (base, number))
+            number += 1
+        used.add(filename.casefold())
+        body = json.dumps({'skydisc_disc': 1, 'disc': disc.folder, 'rom': disc.rom},
+                          ensure_ascii=False) + '\n'
+        entries['%s/%s' % (folder_name, filename)] = body
     return entries
+
+
+def _walk_entries(directory: str):
+    """Yield (relative path with / separators, full path) for every file."""
+    for base, dirs, files in os.walk(directory):
+        dirs.sort()
+        for name in sorted(files):
+            full = os.path.join(base, name)
+            relative = os.path.relpath(full, directory).replace(os.sep, '/')
+            yield relative, full
+
+
+def _prune_empty_dirs(directory: str) -> None:
+    """Remove empty folders below the entries folder."""
+    root = os.path.abspath(directory)
+    for base, _dirs, _files in os.walk(root, topdown=False):
+        if os.path.abspath(base) == root:
+            continue
+        try:
+            os.rmdir(base)
+        except OSError:
+            pass
 
 
 def sync_entries(desired: dict[str, str]) -> tuple[list[str], list[str]]:
@@ -91,63 +180,63 @@ def sync_entries(desired: dict[str, str]) -> tuple[list[str], list[str]]:
     changed: list[str] = []
     removed: list[str] = []
 
-    for filename, body in desired.items():
-        path = os.path.join(directory, filename)
+    for relative, body in desired.items():
+        parts = relative.split('/')
+        if any(not part or part in ('.', '..') for part in parts):
+            continue
+        path = os.path.join(directory, *parts)
         try:
             with open(path, encoding='utf-8') as handle:
                 if handle.read() == body:
                     continue
         except OSError:
             pass
-        temporary = os.path.join(directory, '.%s.tmp' % filename)
+        parent = os.path.dirname(path)
+        os.makedirs(parent, exist_ok=True)
+        temporary = os.path.join(parent, '.%s.tmp' % parts[-1])
         with open(temporary, 'w', encoding='utf-8', newline='\n') as handle:
             handle.write(body)
         os.chmod(temporary, 0o644)
         os.replace(temporary, path)
-        changed.append(filename)
+        changed.append(relative)
 
-    try:
-        with os.scandir(directory) as iterator:
-            names = [entry.name for entry in iterator]
-    except OSError:
-        names = []
-
-    for name in names:
+    for relative, path in list(_walk_entries(directory)):
+        name = os.path.basename(path)
         if name.startswith('.') and name.endswith(ENTRY_SUFFIX + '.tmp'):
             try:
-                os.remove(os.path.join(directory, name))
+                os.remove(path)
             except OSError:
                 pass
             continue
-        if not name.endswith(ENTRY_SUFFIX) or name in desired:
+        if not name.endswith(ENTRY_SUFFIX) or relative in desired:
             continue
         try:
-            os.remove(os.path.join(directory, name))
-            removed.append(name)
+            os.remove(path)
+            removed.append(relative)
         except OSError:
             pass
 
+    _prune_empty_dirs(directory)
     return changed, removed
 
 
 def clear_entries() -> int:
     directory = entries_dir()
-    try:
-        with os.scandir(directory) as iterator:
-            names = [entry.name for entry in iterator]
-    except OSError:
+    if not os.path.isdir(directory):
         return 0
     removed = 0
-    for name in names:
+    for _relative, path in list(_walk_entries(directory)):
+        name = os.path.basename(path)
         managed = name.endswith(ENTRY_SUFFIX) or (
             name.startswith('.') and name.endswith(ENTRY_SUFFIX + '.tmp'))
         if not managed:
             continue
         try:
-            os.remove(os.path.join(directory, name))
+            os.remove(path)
             removed += 1
         except OSError:
             pass
+    _prune_empty_dirs(directory)
     return removed
 
 
