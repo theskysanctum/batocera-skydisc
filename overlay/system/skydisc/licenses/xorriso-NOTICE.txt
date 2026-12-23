@@ -1,0 +1,15 @@
+Bundled xorriso for SkyDisc
+===========================
+
+File:    bin/xorriso
+Program: GNU xorriso 1.5.8.pl02 (libburnia project)
+License: GNU General Public License, version 3 (GPLv3)
+Source:  https://ftp.gnu.org/gnu/xorriso/xorriso-1.5.8.pl02.tar.gz
+
+This is a static x86_64 Linux build made from the source archive above.
+The archive has the exact source and build instructions.
+
+Build notes: ./configure --prefix=/tmp/xorriso-out --disable-shared
+--enable-static, then make with LDFLAGS="-all-static", then strip.
+
+GPLv3 license text: https://www.gnu.org/licenses/gpl-3.0.txt
