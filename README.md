@@ -4,7 +4,7 @@ A `/userdata` overlay for Batocera (x86_64 PC). It adds three things with one in
 
 - **Installer**: `install.sh` copies the overlay into `/userdata`, enables and starts the service.
 - **Loader**: a drive scanner service that also mounts a burned CD/DVD by itself, a *SkyDisc* system in EmulationStation, and a launch wrapper that reads the disc's `emu` and `rom` files and starts the game with `batocera-launch`.
-- **Creator**: `skydisc-builder`, a command-line tool that makes loader discs, ISOs and CHD files.
+- **Creator**: `skydisc-builder`, a command-line tool that makes loader discs, ISOs, CHD files and Xbox XISO images.
 
 No Batocera image rebuild is needed, and nothing outside `/userdata` is changed.
 
@@ -12,9 +12,9 @@ No Batocera image rebuild is needed, and nothing outside `/userdata` is changed.
 
 - Batocera x86_64 PC with `/usr/bin/batocera-launch` (current Batocera releases; check with `ls -l /usr/bin/batocera-launch`). Older images that only have `emulatorlauncher.py` do not have this command.
 - Python 3 (Batocera has it at `/usr/bin/python3`).
-- `chdman` for the CHD jobs (Batocera ships it at `/usr/bin/chdman` or `/usr/bin/mame/chdman`).
-- An optical drive for burned CD/DVD loader discs, or for the `burn` job.
-- A burning tool only for the `burn` job (stock Batocera ships no burning tool).
+- `chdman` for the CHD jobs (Batocera ships it at `/usr/bin/chdman` or `/usr/bin/mame/chdman`). The installer checks it and prints a warning if it is missing.
+- An optical drive for burned CD/DVD loader discs, or for the `burn` job. The overlay includes a static `xorriso` burner, so no other burning tool is needed.
+- Internet during install for `extract-xiso`, the Xbox ISO tool (x86_64 build from the XboxDev release, checked with SHA-256). Without internet the rest of SkyDisc still installs; run `install.sh` again later to get it.
 - Root SSH access (`ssh root@batocera`).
 
 This overlay was written against the Batocera source tree from December 2026. It has **not been run on a real Batocera machine yet**; see *What was checked* at the end.
@@ -49,7 +49,7 @@ This serves the `install.sh` of the `theskysanctum/batocera-skydisc` repository 
    sh /userdata/batocera-skydisc/install.sh
    ```
 
-3. The installer copies the files, enables `skydisc_loader` (in `system.services`) and starts it. If EmulationStation is idle it is asked to reload its game lists; otherwise restart EmulationStation or reboot.
+3. The installer copies the files, enables `skydisc_loader` (in `system.services`) and starts it. It also downloads `extract-xiso` (with a SHA-256 check) and checks for `chdman`. If EmulationStation is idle it is asked to reload its game lists; otherwise restart EmulationStation or reboot.
 
 Run `install.sh` again to update. To remove everything:
 
@@ -67,6 +67,10 @@ sh /userdata/batocera-skydisc/install.sh uninstall
   bin/skydisc-scan            drive scanner service program
   bin/skydisc-launch          EmulationStation launch wrapper
   bin/skydisc-builder         creator (command line)
+  bin/xorriso                 static burner (GNU xorriso 1.5.8.pl02, GPLv3)
+  bin/extract-xiso            Xbox ISO tool (downloaded by install.sh, x86_64)
+  licenses/xorriso-NOTICE.txt source and license note for xorriso
+  licenses/extract-xiso-LICENSE.TXT  extract-xiso license (downloaded with it)
   lib/skydisc_common.py       shared disc rules
   lib/skydisc_optical.py      mounts a burned CD/DVD under /media
   lib/skydisc_iso.py          built-in ISO 9660 + Joliet writer
@@ -131,6 +135,11 @@ $B chd game.iso                 # anything else -> createdvd
 $B chd-to-iso game.chd          # DVD CHD -> ISO
 $B chd-to-cue game.chd          # CD CHD -> CUE and BIN track(s)
 
+# Xbox ISO (XISO) for xemu with extract-xiso
+$B xiso /userdata/xbox-src/halo-2              # folder -> halo-2.iso
+$B xiso /userdata/xbox-dumps/game-redump.iso   # full disc ISO -> XISO in place
+$B xiso-extract /userdata/roms/xbox/game.iso   # XISO -> game/ folder
+
 # Write an ISO to the optical drive (erases the disc; needs --yes)
 $B burn /userdata/skydisc-out/skydisc-src.iso --device /dev/sr0 --yes
 ```
@@ -142,11 +151,18 @@ Loader jobs follow these rules:
 - Each game is written as `<key>/<game>/root`, `emu`, `rom` and the ROM file; `root` contains `disc`, `emu` contains the key, `rom` contains the file name.
 - Loader jobs write to `<source folder name>-disc/` or `<source folder name>.iso` in the output folder.
 
+XISO jobs use `extract-xiso`:
+
+- `xiso <folder>` makes `<folder>.iso` in the output folder (`-o` and `--force` work as usual).
+- `xiso <image.iso>` rewrites a full Xbox disc dump in place. `extract-xiso` keeps the old image as `<image>.old`; do not give `-o` with an image.
+- `xiso-extract <image.iso>` unpacks an Xbox ISO into a folder named after the image (`-o` and `--force` work as usual).
+
 Limits of the creator on Batocera:
 
 - The ISO writer handles files under 4 GiB, up to 7 folders below the root, no symlinks, and names up to 64 characters. It writes plain ISO 9660 names plus Joliet names; Linux (and therefore Batocera) mounts the Joliet tree, so long names, spaces and non-ASCII characters are kept.
-- `burn` needs `growisofs`, `xorriso`, `wodim` or `cdrecord`. Stock Batocera has none of them; write the ISO on another PC, or install one of those tools.
-- RVZ output and Xbox ISO conversion are not included: Batocera's Dolphin is built without DolphinTool, and `extract-xiso` is not shipped.
+- `burn` uses the bundled `bin/xorriso` first. It is a static x86_64 build of GNU xorriso 1.5.8.pl02 (GPLv3); the source link and build notes are in `licenses/xorriso-NOTICE.txt`. If that file is missing, `burn` looks for `growisofs`, `xorriso`, `wodim` or `cdrecord` on `PATH`.
+- `xiso` and `xiso-extract` need `bin/extract-xiso` (BSD-4-Clause, x86_64 only). `install.sh` downloads it from the pinned XboxDev release `build-202609111233`, checks its SHA-256 and installs its license file. If the download fails, it prints a warning and the rest of SkyDisc still installs.
+- RVZ output is not included: Batocera's Dolphin is built without DolphinTool.
 
 ## What was checked
 
@@ -159,8 +175,11 @@ Built and checked on a Linux PC (not on a Batocera device):
 - Wrapper with a stub launcher: it passed the expected `-system psx -rom <disc>/<rom file>` arguments and the ES arguments through, and rejected a `rom` value pointing outside the disc folder.
 - Creator `loader-folder` and `loader-iso`: folder layout, marker contents and ROM bytes were checked; the ISO was read back with the independent `pycdlib` library (Joliet names, Unicode names, empty file, multi-sector file, loader layout) and all contents matched.
 - Creator `iso` on a folder with nested folders, spaces, Unicode and an empty file: all files read back correctly with `pycdlib`.
-- Creator `chd`, `chd-to-iso`, `chd-to-cue` with a stub `chdman`: the correct modes (`createcd`, `createdvd`, `extractdvd`, `extractcd`) and arguments were passed. `burn` without `--yes` refused with the expected message.
-- `install.sh` install and uninstall against a test `--userdata` folder: files, permissions, executable bits and cleanup were correct; the installed scanner ran.
+- Creator `chd`, `chd-to-iso`, `chd-to-cue` with a stub `chdman`: the correct modes (`createcd`, `createdvd`, `extractdvd`, `extractcd`) and arguments were passed.
+- Bundled `xorriso`: the file is a static x86_64 ELF build (no interpreter) and reports GNU xorriso 1.5.8.pl02. It wrote an ISO from a test folder with `-as mkisofs`; the ISO had the `CD001` signature and `xorriso -find` listed the files, including a name with a space.
+- Creator `xiso` and `xiso-extract` with a stub `extract-xiso`: folder create (`-c`), in-place rewrite (`-r`, old image kept as `.old`), extract (`-x -d`), output paths, `--force` refusal and replace, missing tool, missing source, tool failure and a run that made no output.
+- Creator `burn`: used the bundled `bin/xorriso` path by default and passed `-as cdrecord -v -eject dev=<device> <iso>`; used an override when set; used a `wodim` on `PATH` when the bundled file was missing; no burner, no `--yes` and no drive each stopped with the expected message.
+- `install.sh` install and uninstall against a test `--userdata` folder: files, permissions, executable bits and cleanup were correct; the installed scanner ran. It copied the bundled `xorriso` (mode 755) and its notice. With a local test zip URL it downloaded `extract-xiso`, checked the SHA-256, installed the binary (mode 755) and its license (mode 644); it rejected a bad checksum, warned but still installed when the download failed, reported `chdman` found at the given path, printed the missing-`chdman` warning on a machine without it, and uninstall removed the tools.
 - `install.sh` piped (`cat install.sh | sh -s -- --userdata DIR`, and with `bash`): tested against a local HTTP server and live from `https://theskysanctum.com/batocera-skydisc/install.sh` (GitHub Pages; the same file at `https://raw.githubusercontent.com/theskysanctum/batocera-skydisc/main/install.sh` returned HTTP 200). It downloaded the archive from GitHub, unpacked and installed the overlay into a test folder; the installed scanner and builder printed their help; piped uninstall removed the overlay files. A bad URL stopped with exit code 1. Without `--userdata` on a non-Batocera machine it refuses with a clear message.
 
-Not checked, because no Batocera device was available: real boot service start/stop through `batocera-services` and `S99userservices`, EmulationStation showing the custom system and calling the wrapper, real `batocera-launch` and emulator runs, real drives and optical discs, real `chdman` conversions and real burning.
+Not checked, because no Batocera device was available: real boot service start/stop through `batocera-services` and `S99userservices`, EmulationStation showing the custom system and calling the wrapper, real `batocera-launch` and emulator runs, real drives and optical discs, real `chdman` conversions, real burning to a disc, and real Xbox image conversions with `extract-xiso` (the xiso job tests used a stub; the real downloaded binary was only started with `-h`).
