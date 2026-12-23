@@ -36,11 +36,14 @@ Then restart EmulationStation if the port does not show, open **Ports**, start *
 
 To update SkyDisc later, choose **Update** for SkyDisc in Sunset. To remove SkyDisc, choose **Remove** for SkyDisc in Sunset and confirm. Sunset stops and disables `skydisc_loader`, removes the SkyDisc files, old theme wrapper and unchanged SkyDisc logo copies, and keeps your own disc folders and builder output. You can also remove it from SSH with `python3 /userdata/roms/ports/.data/sunset/sunset_ui.py --remove-addon skydisc`.
 
-To remove Sunset itself (this does not remove SkyDisc or other installed add-ons):
+To remove Sunset and its add-ons (including SkyDisc, Night Sky and RGSX):
 
 ```
 curl -fsSL https://theskysanctum.com/batocera-sunset/install.sh | sh -s -- uninstall
 ```
+
+This removes SkyDisc with the same cleanup as the Remove button. Files that
+GitHub repo installers added stay.
 
 See the [Sunset README](https://github.com/theskysanctum/batocera-sunset#readme) for Sunset's own checks and options.
 
