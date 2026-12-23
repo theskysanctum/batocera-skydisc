@@ -23,6 +23,11 @@ REPO_BRANCH="${SKYDISC_REPO_BRANCH:-main}"
 REPO_SUBDIR="${SKYDISC_REPO_SUBDIR:-}"
 ARCHIVE_URL="${SKYDISC_ARCHIVE_URL:-https://codeload.github.com/$REPO_OWNER/$REPO_NAME/tar.gz/refs/heads/$REPO_BRANCH}"
 
+# extract-xiso (Xbox ISO tool): pinned release, downloaded into the overlay.
+XISO_URL="${SKYDISC_EXTRACT_XISO_URL:-https://github.com/XboxDev/extract-xiso/releases/download/build-202609111233/extract-xiso_Linux.zip}"
+XISO_SHA256="${SKYDISC_EXTRACT_XISO_SHA256:-c4b9fbf86b57c74d07fb643522740ae82034d8280ccde24528752cd1cb0b798d}"
+SKIP_XISO="${SKYDISC_SKIP_XISO:-0}"
+
 USERDATA="/userdata"
 ACTION="install"
 SERVICE="skydisc_loader"
@@ -147,6 +152,101 @@ es_reload() {
     fi
 }
 
+download_file() {
+    url="$1"
+    dest="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --retry 2 -o "$dest" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$dest" "$url"
+    else
+        return 1
+    fi
+}
+
+sha256_file() {
+    file="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sum="$(sha256sum "$file" 2>/dev/null)" || return 1
+        echo "${sum%% *}"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$file"
+    else
+        return 1
+    fi
+}
+
+zip_member() {
+    # $1 zip file, $2 member name, $3 destination file
+    python3 - "$1" "$2" "$3" <<'PYEOF'
+import shutil, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive, archive.open(sys.argv[2]) as source, open(sys.argv[3], 'wb') as target:
+    shutil.copyfileobj(source, target)
+PYEOF
+}
+
+install_extract_xiso() {
+    if [ "$SKIP_XISO" = 1 ]; then
+        echo "extract-xiso download skipped (SKYDISC_SKIP_XISO=1)."
+        return 0
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "WARNING: python3 was not found; extract-xiso was not installed." >&2
+        return 0
+    fi
+    work="$USERDATA/system/skydisc/.xiso-download"
+    rm -rf "$work"
+    mkdir -p "$work" || return 0
+    zip="$work/extract-xiso.zip"
+    if ! download_file "$XISO_URL" "$zip"; then
+        rm -rf "$work"
+        echo "WARNING: cannot download extract-xiso from $XISO_URL" >&2
+        echo "  The xiso jobs need it. Run install.sh again when the internet works." >&2
+        return 0
+    fi
+    actual="$(sha256_file "$zip" || true)"
+    if [ -z "$actual" ]; then
+        rm -rf "$work"
+        echo "WARNING: cannot check the extract-xiso download (no sha256sum or python3)." >&2
+        return 0
+    fi
+    if [ "$actual" != "$XISO_SHA256" ]; then
+        rm -rf "$work"
+        echo "WARNING: the extract-xiso download has the wrong checksum; it was not installed." >&2
+        return 0
+    fi
+    if ! zip_member "$zip" extract-xiso "$USERDATA/system/skydisc/bin/extract-xiso"; then
+        rm -rf "$work"
+        echo "WARNING: cannot unpack extract-xiso from the download." >&2
+        return 0
+    fi
+    chmod 755 "$USERDATA/system/skydisc/bin/extract-xiso" || true
+    mkdir -p "$USERDATA/system/skydisc/licenses" || true
+    if zip_member "$zip" LICENSE.TXT "$USERDATA/system/skydisc/licenses/extract-xiso-LICENSE.TXT" 2>/dev/null; then
+        chmod 644 "$USERDATA/system/skydisc/licenses/extract-xiso-LICENSE.TXT" || true
+    fi
+    rm -rf "$work"
+    echo "extract-xiso installed."
+}
+
+check_chdman() {
+    chdman=""
+    for candidate in "${SKYDISC_CHDMAN:-}" /usr/bin/chdman /usr/bin/mame/chdman; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+            chdman="$candidate"
+            break
+        fi
+    done
+    if [ -z "$chdman" ]; then
+        chdman="$(command -v chdman 2>/dev/null || true)"
+    fi
+    if [ -n "$chdman" ]; then
+        echo "chdman: found at $chdman."
+    else
+        echo "WARNING: chdman was not found. Batocera usually ships it with MAME at /usr/bin/chdman. CHD jobs need it." >&2
+    fi
+}
+
 install_overlay() {
     echo "Installing SkyDisc into $USERDATA ..."
 
@@ -162,7 +262,11 @@ install_overlay() {
     rm -rf "$USERDATA/system/skydisc/bin/__pycache__" "$USERDATA/system/skydisc/lib/__pycache__"
     chmod 755 "$USERDATA/system/skydisc/bin/skydisc-scan" \
               "$USERDATA/system/skydisc/bin/skydisc-launch" \
-              "$USERDATA/system/skydisc/bin/skydisc-builder" || exit 1
+              "$USERDATA/system/skydisc/bin/skydisc-builder" \
+              "$USERDATA/system/skydisc/bin/xorriso" || exit 1
+    if [ -f "$USERDATA/system/skydisc/licenses/xorriso-NOTICE.txt" ]; then
+        chmod 644 "$USERDATA/system/skydisc/licenses/xorriso-NOTICE.txt" || exit 1
+    fi
     chmod 644 "$USERDATA/system/skydisc/lib/skydisc_common.py" \
               "$USERDATA/system/skydisc/lib/skydisc_optical.py" \
               "$USERDATA/system/skydisc/lib/skydisc_iso.py" \
@@ -189,10 +293,14 @@ install_overlay() {
         echo "Service registration skipped (not a running Batocera /userdata target)."
     fi
 
+    install_extract_xiso
+    check_chdman
+
     echo "Installed."
     echo "  Scanner:  $USERDATA/system/skydisc/bin/skydisc-scan"
     echo "  Launcher: $USERDATA/system/skydisc/bin/skydisc-launch"
     echo "  Builder:  $USERDATA/system/skydisc/bin/skydisc-builder"
+    echo "  Burner:   $USERDATA/system/skydisc/bin/xorriso"
     echo "  Log:      /var/log/skydisc-loader.log"
     echo "If EmulationStation was busy, restart it or reboot so the SkyDisc system appears."
 }
