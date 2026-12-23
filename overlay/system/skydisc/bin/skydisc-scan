@@ -101,7 +101,10 @@ def build_entries(discs) -> dict[str, str]:
             filename = _filename_for('%s (%d)' % (candidate, number))
             number += 1
         used_flat.add(filename.casefold())
-        body = json.dumps({'skydisc_disc': 1, 'disc': disc.folder}, ensure_ascii=False) + '\n'
+        payload = {'skydisc_disc': 1, 'disc': disc.folder}
+        if disc.root:
+            payload['root'] = disc.root
+        body = json.dumps(payload, ensure_ascii=False) + '\n'
         entries[filename] = body
 
     raw_set_names: dict[str, str] = {}
@@ -145,8 +148,10 @@ def build_entries(discs) -> dict[str, str]:
             filename = _filename_for('%s (%d)' % (base, number))
             number += 1
         used.add(filename.casefold())
-        body = json.dumps({'skydisc_disc': 1, 'disc': disc.folder, 'rom': disc.rom},
-                          ensure_ascii=False) + '\n'
+        payload = {'skydisc_disc': 1, 'disc': disc.folder, 'rom': disc.rom}
+        if disc.root:
+            payload['root'] = disc.root
+        body = json.dumps(payload, ensure_ascii=False) + '\n'
         entries['%s/%s' % (folder_name, filename)] = body
     return entries
 
